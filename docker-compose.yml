@@ -1,0 +1,71 @@
+name: epg-browser
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: epg
+      POSTGRES_PASSWORD: epg
+      POSTGRES_DB: epg
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_wal_size=2GB", "-c", "synchronous_commit=off"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U epg"]
+      interval: 3s
+      retries: 30
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.59
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-dev-master-key-change-me}
+      MEILI_ENV: development
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_MAX_INDEXING_MEMORY: 1Gb
+      MEILI_EXPERIMENTAL_MAX_NUMBER_OF_BATCHED_TASKS: "50"
+    volumes: [meilidata:/meili_data]
+    ports: ["7700:7700"]
+    mem_limit: 3g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:7700/health || wget -qO- http://localhost:7700/health"]
+      interval: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory-policy", "noeviction"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 30
+
+  worker:
+    build: ./worker
+    environment: &appenv
+      DATABASE_URL: postgres://epg:epg@postgres:5432/epg
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-dev-master-key-change-me}
+      REDIS_URL: redis://redis:6379
+      DATA_DIR: /data
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+    volumes: [epgdata:/data]
+    mem_limit: 2g
+    depends_on:
+      postgres: { condition: service_healthy }
+      meilisearch: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    environment: *appenv
+    ports: ["3000:3000"]
+    depends_on:
+      worker: { condition: service_started }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  meilidata:
+  epgdata:
