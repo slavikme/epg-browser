@@ -55,6 +55,7 @@ export const laneOffsets = {
   },
   resetAll() {
     offsets.clear();
+    ruler.set(null);
     offsetsE.emit();
     applyE.emit();
   },
@@ -63,6 +64,20 @@ export const laneOffsets = {
 };
 export const useAnyOffset = () =>
   useSyncExternalStore(offsetsE.sub, () => offsets.size > 0, () => false);
+
+// ---------------------------------------------------------------- time ruler
+// Lanes scroll independently, so the header ruler shows the time scale of the lane the
+// user last dragged (null = centred on "now", like every lane after a reset).
+let rulerT: number | null = null;
+const rulerE = emitter();
+export const ruler = {
+  set(t: number | null) {
+    if (t === rulerT) return;
+    rulerT = t;
+    rulerE.emit();
+  },
+};
+export const useRulerT = () => useSyncExternalStore(rulerE.sub, () => rulerT, () => null);
 
 // ---------------------------------------------------------------- guide tiles (6h)
 // Rows ask for the tiles overlapping their viewport; requests made in the same frame are

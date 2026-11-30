@@ -1,9 +1,10 @@
 "use client";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { getNow, hasGuide, laneOffsets, onTick, requestTiles, useGuide, useNow } from "@/lib/client/stores";
+import { getNow, hasGuide, laneOffsets, onTick, requestTiles, ruler, useGuide, useNow } from "@/lib/client/stores";
 import { Hl, dur, hhmm } from "@/lib/client/format";
-import type { ChannelRow } from "@/lib/types";
+import type { ChannelRow, Prog } from "@/lib/types";
+
+export type Pick = (row: ChannelRow, p: Prog, rect: DOMRect) => void;
 
 export const PX_PER_MIN = 4;
 const MIN = 60_000;
@@ -20,7 +21,7 @@ const QUANT = 30 * MIN;
  * offset from "now" in a store outside React so it survives row virtualisation.
  * Horizontal virtualisation: only programmes within ±(half viewport + 3h) are rendered.
  */
-export const Lane = memo(function Lane({ row, laneW }: { row: ChannelRow; laneW: number }) {
+export const Lane = memo(function Lane({ row, laneW, selS, onPick }: { row: ChannelRow; laneW: number; selS?: number; onPick: Pick }) {
   const id = row.id;
   const ref = useRef<HTMLDivElement>(null);
   const programmaticUntil = useRef(0);
@@ -56,7 +57,10 @@ export const Lane = memo(function Lane({ row, laneW }: { row: ChannelRow; laneW:
       const el = ref.current;
       if (!el) return;
       const t = tOf(el.scrollLeft + laneW / 2);
-      if (Date.now() > programmaticUntil.current) laneOffsets.set(id, t - getNow());
+      if (Date.now() > programmaticUntil.current) {
+        laneOffsets.set(id, t - getNow());
+        ruler.set(t); // the time ruler follows the lane being dragged
+      }
       const q = Math.round(t / QUANT) * QUANT;
       setView((v) => (v === q ? v : q));
     });
@@ -77,11 +81,11 @@ export const Lane = memo(function Lane({ row, laneW }: { row: ChannelRow; laneW:
           const matched = matchStart === p.s;
           const past = p.e <= now;
           return (
-            <Link
+            <button
               key={p.s}
-              prefetch={false}
-              href={`/channel/${encodeURIComponent(id)}?t=${p.s}`}
-              className={`ev${current ? " ev-now" : ""}${past ? " ev-past" : ""}${matched ? " ev-match" : ""}`}
+              type="button"
+              onClick={(e) => onPick(row, p, e.currentTarget.getBoundingClientRect())}
+              className={`ev${current ? " ev-now" : ""}${past ? " ev-past" : ""}${matched ? " ev-match" : ""}${selS === p.s ? " ev-sel" : ""}`}
               style={{ left, width }}
               title={`${hhmm(p.s)}–${hhmm(p.e)} ${p.t}`}
             >
@@ -98,7 +102,7 @@ export const Lane = memo(function Lane({ row, laneW }: { row: ChannelRow; laneW:
                 </span>
               </span>
               {current && <span className="ev-bar" style={{ width: `${((now - p.s) / (p.e - p.s)) * 100}%` }} />}
-            </Link>
+            </button>
           );
         })}
         {guide.length === 0 && (

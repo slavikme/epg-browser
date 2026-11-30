@@ -2,16 +2,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Lane } from "./Lane";
+import { Lane, PX_PER_MIN, type Pick } from "./Lane";
 import { ChannelIcon } from "./ChannelIcon";
 import { TaskPill } from "./TaskPill";
 import { useTasks } from "@/lib/client/useTasks";
-import { getNow, laneOffsets, useAnyOffset, useNow } from "@/lib/client/stores";
-import { Hl, cleanName, flag, hasMark, hhmm } from "@/lib/client/format";
-import type { ChannelRow, Page } from "@/lib/types";
+import { getNow, laneOffsets, useAnyOffset, useNow, useRulerT } from "@/lib/client/stores";
+import { Hl, cleanName, dayLabel, dur, flag, hasMark, hhmm } from "@/lib/client/format";
+import type { ChannelRow, Page, Prog } from "@/lib/types";
 
 const PAGE = 50;
-const LEFT_W = 92;
+const DETAIL_H = 176;
+type Sel = { row: ChannelRow; p: Prog; caret: number };
 
 /**
  * A lazily-paged result set. Pages are fetched only when the virtual list scrolls near
@@ -64,6 +65,8 @@ export function Guide() {
   const keyRef = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [laneW, setLaneW] = useState(0);
+  const [leftW, setLeftW] = useState(92);
+  const [sel, setSel] = useState<Sel | null>(null);
   const anyOffset = useAnyOffset();
   const now = useNow();
   const searching = q.trim().length > 0;
@@ -96,6 +99,7 @@ export function Guide() {
         dsRef.current?.ac.abort();
         const d = new Dataset(query, mode, onPage);
         dsRef.current = d;
+        setSel(null);
         if (!sameView) {
           if (!query) laneOffsets.resetAll();
           scrollRef.current?.scrollTo({ top: 0 });
@@ -111,7 +115,11 @@ export function Guide() {
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setLaneW(el.clientWidth - LEFT_W));
+    const ro = new ResizeObserver(() => {
+      const lw = el.clientWidth >= 900 ? 180 : 92;
+      setLeftW(lw);
+      setLaneW(el.clientWidth - lw);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -121,10 +129,22 @@ export function Guide() {
   const virt = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => rowH,
+    estimateSize: (i) => rowH + (sel && ds?.row(i)?.id === sel.row.id ? DETAIL_H : 0),
     overscan: 6,
   });
-  useEffect(() => virt.measure(), [rowH, virt]);
+  useEffect(() => virt.measure(), [rowH, sel, virt]);
+
+  // Tapping a programme opens its details under the row; tapping it again closes them.
+  const onPick = useCallback<Pick>((row, p, rect) => {
+    const listX = scrollRef.current?.getBoundingClientRect().left ?? 0;
+    const caret = Math.min(Math.max(rect.left + rect.width / 2, listX + 120), listX + (scrollRef.current?.clientWidth ?? 0) - 20) - listX;
+    setSel((cur) => (cur && cur.row.id === row.id && cur.p.s === p.s ? null : { row, p, caret }));
+  }, []);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && setSel(null);
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
 
   const items = virt.getVirtualItems();
   // Fetch the pages covering the visible window (+1 page ahead).
@@ -188,17 +208,20 @@ export function Guide() {
         )}
       </div>
 
+      {laneW > 0 && <Ruler leftW={leftW} laneW={laneW} />}
       <div className="listwrap">
       <div ref={scrollRef} className="list">
         <div style={{ height: virt.getTotalSize(), position: "relative" }}>
           {items.map((vi) => {
             const row = ds?.row(vi.index);
+            const open = !!sel && !!row && sel.row.id === row.id;
             return (
-              <div key={vi.key} className="row" style={{ height: rowH, transform: `translateY(${vi.start}px)` }}>
+              <div key={vi.key} className={`row${open ? " row-open" : ""}`} style={{ height: vi.size, transform: `translateY(${vi.start}px)` }}>
                 {row ? (
                   <>
-                    <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}`} className="chan" style={{ width: LEFT_W }}>
-                      <ChannelIcon src={row.icon} name={cleanName(row.name, row.country)} size={34} />
+                  <div className="row-main" style={{ height: rowH }}>
+                    <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}`} className="chan" style={{ width: leftW }}>
+                      <ChannelIcon src={row.icon} name={cleanName(row.name, row.country)} size={leftW > 100 ? 30 : 34} />
                       <span className="chan-name" dir="auto">
                         <Hl text={cleanName(row.hl?.ch, row.country)} fallback={cleanName(row.name, row.country)} />
                       </span>
@@ -208,13 +231,17 @@ export function Guide() {
                       </span>
                     </Link>
                     <div className="lane-wrap">
-                      {laneW > 0 && <Lane key={`${row.id}`} row={row} laneW={laneW} />}
+                      {laneW > 0 && (
+                        <Lane key={`${row.id}`} row={row} laneW={laneW} selS={open ? sel.p.s : undefined} onPick={onPick} />
+                      )}
                       {searching && hasMark(row.hl?.desc) && (
                         <div className="snippet">
                           <Hl text={row.hl?.desc} />
                         </div>
                       )}
                     </div>
+                  </div>
+                  {open && <Details sel={sel} leftW={leftW} now={now} onClose={() => setSel(null)} />}
                   </>
                 ) : (
                   <div className="row-skel" />
@@ -243,11 +270,6 @@ export function Guide() {
           </div>
         )}
       </div>
-      {laneW > 0 && (
-        <div className="nowline" style={{ left: LEFT_W + laneW / 2 }}>
-          <span>{hhmm(now)}</span>
-        </div>
-      )}
       </div>
       <button
         className={`fab${anyOffset ? " fab-on" : ""}`}
@@ -259,6 +281,96 @@ export function Guide() {
         </svg>
         Now
       </button>
+    </div>
+  );
+}
+
+/**
+ * Time scale over the lanes. Centred on "now" until the user drags a lane, then it follows
+ * that lane (lanes scroll independently, so there is no single shared timeline).
+ */
+function Ruler({ leftW, laneW }: { leftW: number; laneW: number }) {
+  const now = useNow();
+  const followT = useRulerT();
+  const center = followT ?? now;
+  const half = (laneW / 2 / PX_PER_MIN) * 60_000;
+  const step = 30 * 60_000;
+  const ticks: number[] = [];
+  for (let t = Math.ceil((center - half) / step) * step; t <= center + half; t += step) ticks.push(t);
+  const x = (t: number) => laneW / 2 + ((t - center) / 60_000) * PX_PER_MIN;
+  const nowX = x(now);
+  return (
+    <div className="ruler">
+      <div className="ruler-day" style={{ width: leftW }}>
+        {followT == null ? "Now" : dayLabel(center)}
+      </div>
+      <div className="ruler-scale">
+        {ticks.map((t) => {
+          const hour = t % 3_600_000 === 0;
+          return (
+            <span key={t} className={`tick${hour ? " tick-h" : ""}`} style={{ left: x(t) }}>
+              {hour && hhmm(t)}
+            </span>
+          );
+        })}
+        {nowX >= 0 && nowX <= laneW && (
+          <span className={`ruler-now${followT == null ? "" : " off"}`} style={{ left: nowX }}>
+            <i />
+            {hhmm(now)}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Expanded programme card shown under the selected row. */
+function Details({ sel, leftW, now, onClose }: { sel: Sel; leftW: number; now: number; onClose: () => void }) {
+  const { row, p, caret } = sel;
+  const live = p.s <= now && now < p.e;
+  const name = cleanName(row.name, row.country);
+  return (
+    <div className="details" style={{ height: DETAIL_H }}>
+      <span className="details-caret" style={{ left: caret }} />
+      <div className="details-logo" style={{ width: leftW }}>
+        <ChannelIcon src={row.icon} name={name} size={leftW > 100 ? 72 : 52} />
+      </div>
+      <div className="details-body">
+        <div className="details-head">
+          <h3 dir="auto">{p.t}</h3>
+          {p.c && <span className="details-cat">{p.c}</span>}
+        </div>
+        <div className="details-when">
+          {dayLabel(p.s)} · {hhmm(p.s)}–{hhmm(p.e)} · {dur(p.e - p.s)}
+          {live && (
+            <>
+              {" "}
+              · <b>{dur(p.e - now)} left</b>
+            </>
+          )}
+        </div>
+        {live && (
+          <div className="progress thin">
+            <span style={{ width: `${((now - p.s) / (p.e - p.s)) * 100}%` }} />
+          </div>
+        )}
+        <p className="details-desc" dir="auto">
+          {p.d || <span className="muted">No description.</span>}
+        </p>
+      </div>
+      <div className="details-actions">
+        <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}?t=${p.s}`} className="act">
+          Full guide <b>›</b>
+        </Link>
+        {row.variants > 1 && (
+          <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}?t=${p.s}`} className="act">
+            Sources <b>⇄{row.variants}</b>
+          </Link>
+        )}
+        <button className="act" onClick={onClose}>
+          Close <b>×</b>
+        </button>
+      </div>
     </div>
   );
 }
