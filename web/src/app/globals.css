@@ -57,6 +57,7 @@ mark { background: var(--match); color: #111; border-radius: 3px; padding: 0 1px
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- guide list */
+.listwrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .list { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; contain: strict; }
 .row { position: absolute; top: 0; left: 0; right: 0; display: flex; border-bottom: var(--row-gap) solid var(--line);
   background: var(--bg); }
@@ -91,7 +92,7 @@ mark { background: var(--match); color: #111; border-radius: 3px; padding: 0 1px
 
 .nowline { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--now); pointer-events: none;
   z-index: 3; box-shadow: 0 0 8px #ff4d6d88; }
-.nowline span { position: absolute; top: calc(env(safe-area-inset-top) + 92px); left: 50%; transform: translateX(-50%);
+.nowline span { position: absolute; top: 4px; left: 50%; transform: translateX(-50%);
   background: var(--now); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 6px; }
 .fab { position: absolute; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 16px); z-index: 6; display: flex; gap: 6px;
   align-items: center; padding: 0 16px 0 12px; height: 48px; border-radius: 24px; border: 0; background: var(--panel2);

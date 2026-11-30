@@ -86,7 +86,11 @@ async function main() {
   const { rows: stale } = await pool.query(
     `UPDATE tasks SET status='failed', message='Worker restarted', finished_at=now() WHERE status='running' RETURNING *`,
   );
-  for (const r of stale) await publish(r);
+  for (const r of stale) {
+    await publish(r);
+    // Don't immediately retry a source whose ingest may have crashed the worker.
+    if (r.source_id) await pool.query("UPDATE sources SET last_error='Worker restarted during ingest' WHERE id=$1", [r.source_id]);
+  }
 
   // Wake up immediately when the web tier enqueues something.
   let wake: (() => void) | null = null;

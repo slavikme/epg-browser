@@ -31,7 +31,11 @@ export async function ingest(ctx: TaskCtx, force: boolean) {
   if (!src) throw new Error(`Source ${ctx.sourceId} not found`);
   try {
     const file = await download(ctx, src, force || src.programme_count === 0);
-    if (!file) return "Source unchanged since last refresh";
+    if (!file) {
+      // 304: record the check so the scheduler doesn't re-request it every cycle.
+      await pool.query("UPDATE sources SET last_ingested_at=now(), last_error=NULL WHERE id=$1", [src.id]);
+      return "Source unchanged since last refresh";
+    }
     const stats = await parseAndLoad(ctx, src, file);
     await pool.query(
       `UPDATE sources SET last_ingested_at=now(), last_error=NULL, channel_count=$2, programme_count=$3 WHERE id=$1`,

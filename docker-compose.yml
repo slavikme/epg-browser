@@ -9,7 +9,7 @@ services:
       POSTGRES_DB: epg
     command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_wal_size=2GB", "-c", "synchronous_commit=off"]
     volumes: [pgdata:/var/lib/postgresql/data]
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U epg"]
       interval: 3s
@@ -24,7 +24,7 @@ services:
       MEILI_MAX_INDEXING_MEMORY: 1Gb
       MEILI_EXPERIMENTAL_MAX_NUMBER_OF_BATCHED_TASKS: "50"
     volumes: [meilidata:/meili_data]
-    ports: ["7700:7700"]
+    ports: ["127.0.0.1:7700:7700"]
     mem_limit: 3g
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:7700/health || wget -qO- http://localhost:7700/health"]
@@ -34,7 +34,7 @@ services:
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--maxmemory-policy", "noeviction"]
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s

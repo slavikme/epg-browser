@@ -79,6 +79,7 @@ export const Lane = memo(function Lane({ row, laneW }: { row: ChannelRow; laneW:
           return (
             <Link
               key={p.s}
+              prefetch={false}
               href={`/channel/${encodeURIComponent(id)}?t=${p.s}`}
               className={`ev${current ? " ev-now" : ""}${past ? " ev-past" : ""}${matched ? " ev-match" : ""}`}
               style={{ left, width }}

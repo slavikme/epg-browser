@@ -5,6 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Lane } from "./Lane";
 import { ChannelIcon } from "./ChannelIcon";
 import { TaskPill } from "./TaskPill";
+import { useTasks } from "@/lib/client/useTasks";
 import { getNow, laneOffsets, useAnyOffset, useNow } from "@/lib/client/stores";
 import { Hl, cleanName, flag, hasMark, hhmm } from "@/lib/client/format";
 import type { ChannelRow, Page } from "@/lib/types";
@@ -40,8 +41,11 @@ class Dataset {
     try {
       const res = await fetch(url, { signal: this.ac.signal });
       const data = (await res.json()) as Page<ChannelRow>;
-      this.pages.set(page, data.items ?? []);
+      const items = data.items ?? [];
+      this.pages.set(page, items);
       if (page === 0 || this.total < 0) this.total = data.total ?? 0;
+      // Search totals are estimates: a short page marks the real end of the list.
+      if (items.length < PAGE) this.total = Math.min(this.total, page * PAGE + items.length);
       this.ms = data.ms ?? 0;
       this.onChange(this, page, data.items ?? []);
     } catch {
@@ -57,6 +61,7 @@ export function Guide() {
   const [mode, setMode] = useState<"now" | "all">("now");
   const [, setVersion] = useState(0);
   const dsRef = useRef<Dataset | null>(null);
+  const keyRef = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [laneW, setLaneW] = useState(0);
   const anyOffset = useAnyOffset();
@@ -74,23 +79,34 @@ export function Guide() {
     setVersion((v) => v + 1);
   }, []);
 
-  // New dataset per (query, mode); the previous one's requests are aborted.
+  // Reload the list when channel data changes underneath us (a merge or reindex finished).
+  const { list: tasks } = useTasks();
+  const dataEpoch = tasks.find((t) => (t.type === "merge" || t.type === "reindex") && t.status === "done")?.id ?? 0;
+
+  // New dataset per (query, mode, data epoch); the previous one's requests are aborted.
+  // Re-running with the same key (e.g. this hidden route being shown again on Back) is a no-op.
   useEffect(() => {
     const query = q.trim();
+    const key = `${query}\u0000${mode}\u0000${dataEpoch}`;
+    if (keyRef.current === key) return;
+    const sameView = keyRef.current?.startsWith(`${query}\u0000${mode}\u0000`);
     const t = setTimeout(
       () => {
+        keyRef.current = key;
         dsRef.current?.ac.abort();
         const d = new Dataset(query, mode, onPage);
         dsRef.current = d;
-        if (!query) laneOffsets.resetAll();
-        scrollRef.current?.scrollTo({ top: 0 });
+        if (!sameView) {
+          if (!query) laneOffsets.resetAll();
+          scrollRef.current?.scrollTo({ top: 0 });
+        }
         void d.load(0);
         setVersion((v) => v + 1);
       },
       query ? 90 : 0,
     );
     return () => clearTimeout(t);
-  }, [q, mode, onPage]);
+  }, [q, mode, onPage, dataEpoch]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -172,6 +188,7 @@ export function Guide() {
         )}
       </div>
 
+      <div className="listwrap">
       <div ref={scrollRef} className="list">
         <div style={{ height: virt.getTotalSize(), position: "relative" }}>
           {items.map((vi) => {
@@ -180,7 +197,7 @@ export function Guide() {
               <div key={vi.key} className="row" style={{ height: rowH, transform: `translateY(${vi.start}px)` }}>
                 {row ? (
                   <>
-                    <Link href={`/channel/${encodeURIComponent(row.id)}`} className="chan" style={{ width: LEFT_W }}>
+                    <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}`} className="chan" style={{ width: LEFT_W }}>
                       <ChannelIcon src={row.icon} name={cleanName(row.name, row.country)} size={34} />
                       <span className="chan-name" dir="auto">
                         <Hl text={cleanName(row.hl?.ch, row.country)} fallback={cleanName(row.name, row.country)} />
@@ -212,7 +229,15 @@ export function Guide() {
               <>Nothing {mode === "now" ? "on right now" : "upcoming"} matches “{q}”.</>
             ) : (
               <>
-                No channels yet. Add EPG sources in <Link href="/settings">Settings</Link>.
+                {tasks.some((t) => t.status === "running" || t.status === "queued") ? (
+                  <>
+                    Importing guides… <TaskPill /> — channels appear as soon as the first source is merged.
+                  </>
+                ) : (
+                  <>
+                    No channels yet. Add EPG sources in <Link href="/settings">Settings</Link>.
+                  </>
+                )}
               </>
             )}
           </div>
@@ -223,6 +248,7 @@ export function Guide() {
           <span>{hhmm(now)}</span>
         </div>
       )}
+      </div>
       <button
         className={`fab${anyOffset ? " fab-on" : ""}`}
         onClick={() => laneOffsets.resetAll()}

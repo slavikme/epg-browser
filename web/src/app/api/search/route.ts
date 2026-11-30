@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { meili, INDEX } from "@/lib/server/meili";
+import { pool } from "@/lib/server/db";
 
 type Hit = {
   cid: string; ch: string; title: string; desc?: string; start: number; stop: number;
@@ -30,14 +31,17 @@ export async function GET(req: NextRequest) {
       cropLength: 18,
       highlightPreTag: "\u0001",
       highlightPostTag: "\u0002",
-      ...(sp.get("mode") === "all" ? {} : {}),
     });
+    const { rows } = await pool.query(`SELECT id, variant_count FROM channels WHERE id = ANY($1::text[])`, [
+      res.hits.map((h) => h.cid),
+    ]);
+    const variants = new Map(rows.map((r) => [r.id as string, r.variant_count as number]));
     const items = res.hits.map((h) => ({
       id: h.cid,
       name: h.ch,
       icon: h.icon,
       country: h.country,
-      variants: 1,
+      variants: variants.get(h.cid) ?? 1,
       hl: { ch: h._formatted?.ch, title: h._formatted?.title, desc: h._formatted?.desc },
       ev: { start: h.start * 1000, stop: h.stop * 1000, title: h.title },
     }));
