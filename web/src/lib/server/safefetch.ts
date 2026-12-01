@@ -9,16 +9,21 @@ import net from "node:net";
 // size, time and content type capped.
 const MAX = 8 * 1024 * 1024;
 
+// Blocked ranges, matched as parsed addresses (not strings), so every textual form of an IP
+// (e.g. ::ffff:7f00:1 for 127.0.0.1) is caught. For IPv6 only global unicast (2000::/3) is allowed,
+// minus tunnelling prefixes that can embed an IPv4 address.
+const BLOCK = new net.BlockList();
+for (const [a, p] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 3]] as const)
+  BLOCK.addSubnet(a, p, "ipv4");
+for (const [a, p] of [["2001::", 32], ["2001:db8::", 32], ["2002::", 16], ["64:ff9b::", 96]] as const) BLOCK.addSubnet(a, p, "ipv6");
+const GLOBAL6 = new net.BlockList();
+GLOBAL6.addSubnet("2000::", 3, "ipv6");
+
 export function isPrivateIp(ip: string) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split(".").map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || a >= 224 || (a === 198 && (b === 18 || b === 19));
-  }
-  const v = ip.toLowerCase();
-  if (v.startsWith("::ffff:")) return isPrivateIp(v.slice(7));
-  return v === "::" || v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe8") || v.startsWith("fe9") ||
-    v.startsWith("fea") || v.startsWith("feb") || v.startsWith("ff");
+  if (net.isIPv4(ip)) return BLOCK.check(ip, "ipv4");
+  if (!net.isIPv6(ip)) return true;
+  return !GLOBAL6.check(ip, "ipv6") || BLOCK.check(ip, "ipv6");
 }
 
 const lookup: net.LookupFunction = (host, opts, cb) => {
