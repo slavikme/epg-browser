@@ -424,7 +424,19 @@ function Ruler({ leftW, laneW }: { leftW: number; laneW: number }) {
 
 /** Expanded programme card shown under the selected brand row. */
 function Details({ sel, leftW, now, onClose }: { sel: Sel; leftW: number; now: number; onClose: () => void }) {
-  const { lane, brand, p, caret } = sel;
+  const { lane, brand, caret } = sel;
+  // Tiles carry titles only; fetch the description/category for the tapped programme.
+  const [more, setMore] = useState<{ d?: string | null; c?: string | null; sub?: string | null } | null>(null);
+  useEffect(() => {
+    setMore(null);
+    const ac = new AbortController();
+    fetch(`/api/guide/prog?cid=${encodeURIComponent(lane.id)}&s=${sel.p.s}`, { signal: ac.signal })
+      .then((r) => r.json())
+      .then(setMore)
+      .catch(() => {});
+    return () => ac.abort();
+  }, [lane.id, sel.p.s]);
+  const p = { ...sel.p, d: sel.p.d ?? more?.d, c: sel.p.c ?? more?.c };
   const live = p.s <= now && now < p.e;
   const href = `/channel/${encodeURIComponent(lane.id)}?t=${p.s}`;
   return (
@@ -453,7 +465,8 @@ function Details({ sel, leftW, now, onClose }: { sel: Sel; leftW: number; now: n
           </div>
         )}
         <p className="details-desc" dir="auto">
-          {p.d || <span className="muted">No description.</span>}
+          {more?.sub && <b dir="auto">{more.sub} · </b>}
+          {p.d || <span className="muted">{more ? "No description." : "Loading…"}</span>}
         </p>
       </div>
       <div className="details-actions">
