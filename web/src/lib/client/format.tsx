@@ -57,3 +57,30 @@ export function cleanName<T extends string | undefined | null>(name: T, country:
   return (name as string).replace(new RegExp(`^[\u0001\u0002]*(${cc}|${alt})[\u0001\u0002]*\\s*[-:|]\\s*`, "i"), "")
     .replace(new RegExp(`\\.(${cc}|${alt})$`, "i"), "") as T; // "Eurosport.il" → "Eurosport"
 }
+
+let regionNames: Intl.DisplayNames | null = null;
+export function countryName(cc: string | null | undefined) {
+  if (!cc || cc === "xx") return "Unknown";
+  try {
+    regionNames ??= new Intl.DisplayNames([], { type: "region" });
+    return regionNames.of(cc.toUpperCase()) ?? cc.toUpperCase();
+  } catch {
+    return cc.toUpperCase();
+  }
+}
+
+const LABELS: Record<string, string> = {
+  none: "Not set", movie: "Movie", series: "TV series", sports: "Sports", news: "News", other: "Other",
+  scifi: "Sci-fi & fantasy", xxx: "Adult", documentary: "Documentary", kids: "Kids", religious: "Religious",
+};
+/** Human label for a category / genre / type value. */
+export const label = (v: string) => LABELS[v] ?? v.charAt(0).toUpperCase() + v.slice(1);
+
+/** The user's country (Settings override, else the browser locale's region). */
+export function preferredCountry(): string {
+  if (typeof window === "undefined") return "";
+  const saved = localStorage.getItem("epg-country");
+  if (saved) return saved;
+  const loc = navigator.languages?.find((l) => /-[A-Za-z]{2}$/.test(l)) ?? navigator.language ?? "";
+  return (loc.split("-")[1] ?? "").toLowerCase();
+}

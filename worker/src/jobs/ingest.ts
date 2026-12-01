@@ -11,6 +11,7 @@ import { pool } from "../db.js";
 import { env } from "../env.js";
 import { canonicalId, guessCountry, normName } from "../normalize.js";
 import { parseXmltvTime } from "../xmltv.js";
+import { canonGenres, kindOf } from "../genres.js";
 import { enqueue, type TaskCtx } from "../tasks.js";
 
 const { from: copyFrom } = copyStreams;
@@ -119,7 +120,7 @@ async function parseAndLoad(ctx: TaskCtx, src: Source, file: string) {
   try {
     await client.query(`DROP TABLE IF EXISTS ${stage}`);
     await client.query(
-      `CREATE UNLOGGED TABLE ${stage} (xml_id text, start_at timestamptz, stop_at timestamptz, title text, descr text, category text)`,
+      `CREATE UNLOGGED TABLE ${stage} (xml_id text, start_at timestamptz, stop_at timestamptz, title text, descr text, category text, genres text[], year int, kind text, sub_title text)`,
     );
     const copy = client.query(copyFrom(`COPY ${stage} FROM STDIN`));
     let copyErr: Error | null = null;
@@ -134,7 +135,10 @@ async function parseAndLoad(ctx: TaskCtx, src: Source, file: string) {
     let cur: null | { kind: "channel" | "programme"; attrs: Record<string, string> } = null;
     let field: string | null = null;
     let text = "";
-    let rec: { title?: string; desc?: string; category?: string; name?: string; icon?: string } = {};
+    let rec: {
+      title?: string; desc?: string; cats?: string[]; name?: string; icon?: string;
+      sub?: string; date?: string; episode?: boolean;
+    } = {};
     let out: string[] = [];
 
     parser.on("opentag", (tag) => {
@@ -147,7 +151,8 @@ async function parseAndLoad(ctx: TaskCtx, src: Source, file: string) {
         rec = {};
       } else if (cur) {
         if (tag.name === "icon" && cur.kind === "channel" && a.src && !rec.icon) rec.icon = a.src;
-        if (["title", "desc", "category", "display-name"].includes(tag.name)) {
+        if (tag.name === "episode-num") rec.episode = true;
+        if (["title", "desc", "category", "display-name", "sub-title", "date"].includes(tag.name)) {
           field = tag.name;
           text = "";
         }
@@ -164,7 +169,9 @@ async function parseAndLoad(ctx: TaskCtx, src: Source, file: string) {
         const v = text.trim();
         if (field === "title" && !rec.title) rec.title = v;
         else if (field === "desc" && !rec.desc) rec.desc = v;
-        else if (field === "category" && !rec.category) rec.category = v;
+        else if (field === "category" && v) (rec.cats ??= []).push(v);
+        else if (field === "sub-title" && !rec.sub) rec.sub = v;
+        else if (field === "date" && !rec.date) rec.date = v;
         else if (field === "display-name" && !rec.name) rec.name = v;
         field = null;
         return;
@@ -181,10 +188,15 @@ async function parseAndLoad(ctx: TaskCtx, src: Source, file: string) {
           skipped++;
         } else {
           programmes++;
+          const cats = rec.cats ?? [];
+          const genres = canonGenres(cats);
+          const y = Number(rec.date?.slice(0, 4));
+          const year = y > 1880 && y < 2100 ? y : null;
+          const kind = kindOf(genres, !!rec.episode, !!rec.sub, year, stop ? (stop - start) / 60_000 : 0);
           out.push(
             `${esc(ch)}\t${new Date(start).toISOString()}\t${stop == null ? "\\N" : new Date(stop).toISOString()}\t${esc(
               rec.title || "(untitled)",
-            )}\t${esc(rec.desc)}\t${esc(rec.category)}\n`,
+            )}\t${esc(rec.desc)}\t${esc(cats[0])}\t{${genres.join(",")}}\t${year ?? "\\N"}\t${kind}\t${esc(rec.sub)}\n`,
           );
         }
       }
@@ -255,10 +267,10 @@ async function parseAndLoad(ctx: TaskCtx, src: Source, file: string) {
     await client.query(`DROP TABLE IF EXISTS ${part}_new`);
     await client.query(`CREATE TABLE ${part}_new (LIKE programmes INCLUDING DEFAULTS)`);
     await client.query(
-      `INSERT INTO ${part}_new (source_id, variant_id, start_at, stop_at, title, descr, category)
+      `INSERT INTO ${part}_new (source_id, variant_id, start_at, stop_at, title, descr, category, genres, year, kind, sub_title)
        SELECT $1, c.id, s.start_at,
               coalesce(s.stop_at, lead(s.start_at) OVER w, s.start_at + interval '30 minutes'),
-              s.title, s.descr, s.category
+              s.title, s.descr, s.category, s.genres, s.year, s.kind, s.sub_title
          FROM ${stage} s JOIN src_channels c ON c.source_id=$1 AND c.xml_id=s.xml_id
        WINDOW w AS (PARTITION BY s.xml_id ORDER BY s.start_at)`,
       [src.id],
@@ -288,6 +300,15 @@ async function parseAndLoad(ctx: TaskCtx, src: Source, file: string) {
          ) p ON p.variant_id = c2.id
         WHERE c.id = c2.id AND c2.source_id = $1`,
       [src.id],
+    );
+    await ctx.progress(0.96, "Detecting channel genres", true);
+    await client.query(
+      `UPDATE src_channels c SET top_genre = g.top
+         FROM (SELECT variant_id, mode() WITHIN GROUP (ORDER BY g) top
+                 FROM ${part}, unnest(genres) g
+                WHERE start_at < now() + interval '48 hours' AND stop_at > now() - interval '24 hours'
+                GROUP BY variant_id) g
+        WHERE c.id = g.variant_id`,
     );
     void skipped;
     return { channels: channels.size, programmes };

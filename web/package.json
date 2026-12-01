@@ -9,6 +9,7 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1181.0",
     "@tanstack/react-virtual": "^3.14.31",
     "ioredis": "^6.1.0",
     "meilisearch": "^0.63.0",

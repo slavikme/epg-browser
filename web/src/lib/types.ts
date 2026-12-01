@@ -60,3 +60,52 @@ export type Task = {
   started_at: string | null;
   finished_at: string | null;
 };
+
+// ---------------------------------------------------------------- brands + filters
+/** A brand row in the guide: one channel across countries; `lanes` are the matching countries. */
+export type BrandRow = {
+  id: string;
+  name: string;
+  icon: string | null;
+  category: string | null;
+  grp: string | null;
+  countries: string[];
+  lanes: ChannelRow[];
+};
+
+export type Tri = "any" | "yes" | "no";
+export type Filters = {
+  countries: string[];
+  categories: string[];
+  groups: string[];
+  hasEpg: Tri;
+  hasLogo: Tri;
+  // Event filters: they apply to the programme on now.
+  position: "any" | "ending" | "started";
+  posMin: number;
+  dur: { op: "any" | "lt" | "gt" | "between"; a: number; b: number };
+  hasDesc: Tri;
+  genres: string[];
+  kinds: string[];
+  year: { from: number | null; to: number | null };
+};
+export type SortKey = "default" | "name" | "category" | "group";
+
+export const DEFAULT_FILTERS: Filters = {
+  countries: [], categories: [], groups: [], hasEpg: "any", hasLogo: "any",
+  position: "any", posMin: 5, dur: { op: "any", a: 30, b: 120 }, hasDesc: "any", genres: [], kinds: [],
+  year: { from: null, to: null },
+};
+
+export const eventFilterCount = (f: Filters) =>
+  +(f.position !== "any") + +(f.dur.op !== "any") + +(f.hasDesc !== "any") + +!!f.genres.length + +!!f.kinds.length +
+  +(f.year.from != null || f.year.to != null);
+export const filterCount = (f: Filters) =>
+  +!!f.countries.length + +!!f.categories.length + +!!f.groups.length + +(f.hasEpg !== "any") + +(f.hasLogo !== "any") +
+  eventFilterCount(f);
+
+export type Facet = { v: string; n: number };
+export type Facets = {
+  countries: Facet[]; categories: Facet[]; groups: Facet[]; genres: Facet[]; kinds: Facet[];
+  years: { min: number; max: number } | null;
+};

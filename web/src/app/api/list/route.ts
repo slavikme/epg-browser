@@ -1,0 +1,139 @@
+import type { NextRequest } from "next/server";
+import { meili, INDEX } from "@/lib/server/meili";
+import { pool } from "@/lib/server/db";
+import { imgUrl } from "@/lib/server/storage";
+import { channelSql, meiliFilter, meiliSort, parseFilters, sqlOrder } from "@/lib/server/filters";
+import { eventFilterCount, type BrandRow, type ChannelRow, type SortKey } from "@/lib/types";
+
+type Hit = {
+  cid: string; bid: string; ch: string; bname: string; title: string; start: number; stop: number;
+  _formatted?: { ch?: string; bname?: string; title?: string; desc?: string };
+};
+
+/**
+ * The guide list: one row per brand, each with only the country lanes that match.
+ *  - text query or programme filters → Meilisearch (page by brand, then fetch the page's lanes)
+ *  - otherwise                        → Postgres (channel-level filters only, incl. "no EPG")
+ */
+export async function GET(req: NextRequest) {
+  const sp = req.nextUrl.searchParams;
+  const q = (sp.get("q") ?? "").trim();
+  const mode = sp.get("mode") === "all" ? "all" : "now";
+  const sort = (sp.get("sort") ?? "default") as SortKey;
+  const f = parseFilters(sp.get("f"));
+  const offset = Math.max(0, Number(sp.get("offset") ?? 0));
+  const limit = Math.min(100, Math.max(1, Number(sp.get("limit") ?? 50)));
+  const t0 = performance.now();
+  try {
+    const useSearch = (q || eventFilterCount(f) > 0) && f.hasEpg !== "no";
+    const res = useSearch ? await viaSearch(q, mode, sort, f, offset, limit) : await viaSql(q, sort, f, offset, limit);
+    return Response.json({ ...res, ms: Math.round(performance.now() - t0), engine: useSearch ? "search" : "sql" });
+  } catch (e) {
+    const msg = (e as Error).message;
+    if (/not found/i.test(msg)) return Response.json({ items: [], total: 0, ms: 0, note: "index not built yet" });
+    return Response.json({ error: msg }, { status: 500 });
+  }
+}
+
+async function brandInfo(bids: string[]) {
+  const { rows } = await pool.query(`SELECT id, name, logo, category, grp, countries FROM brands WHERE id = ANY($1::text[])`, [bids]);
+  return new Map(rows.map((r) => [r.id as string, r]));
+}
+async function channelInfo(cids: string[]) {
+  const { rows } = await pool.query(
+    `SELECT id, name, logo, country, variant_count, brand_id FROM channels WHERE id = ANY($1::text[])`,
+    [cids],
+  );
+  return new Map(rows.map((r) => [r.id as string, r]));
+}
+const lane = (c: Record<string, unknown>, extra: Partial<ChannelRow> = {}): ChannelRow => ({
+  id: c.id as string,
+  name: c.name as string,
+  icon: imgUrl(c.logo as string | null),
+  country: c.country as string,
+  variants: c.variant_count as number,
+  ...extra,
+});
+const brandRow = (b: Record<string, unknown>, lanes: ChannelRow[]): BrandRow => ({
+  id: b.id as string,
+  name: b.name as string,
+  icon: imgUrl(b.logo as string | null),
+  category: b.category as string | null,
+  grp: b.grp as string | null,
+  countries: b.countries as string[],
+  lanes,
+});
+
+async function viaSearch(q: string, mode: string, sort: SortKey, f: ReturnType<typeof parseFilters>, offset: number, limit: number) {
+  const nowS = Math.floor(Date.now() / 1000);
+  const filter = meiliFilter(f, mode, nowS);
+  const idx = meili.index(INDEX);
+  // 1) one hit per brand → the page of brands, in rank/sort order
+  const page = await idx.search<Hit>(q, {
+    filter, distinct: "bid", offset, limit, sort: meiliSort(sort, q), attributesToRetrieve: ["bid"],
+  });
+  const bids = page.hits.map((h) => h.bid);
+  if (!bids.length) return { items: [], total: page.estimatedTotalHits ?? 0 };
+  // 2) the matching country lanes of just those brands (search applies to lanes too)
+  const lanesRes = await idx.search<Hit>(q, {
+    filter: `${filter} AND bid IN [${bids.map((b) => JSON.stringify(b)).join(",")}]`,
+    distinct: "cid",
+    limit: 1000,
+    attributesToRetrieve: ["cid", "bid", "ch", "bname", "title", "start", "stop"],
+    attributesToHighlight: q ? ["ch", "bname", "title", "desc"] : [],
+    attributesToCrop: q ? ["desc"] : [],
+    cropLength: 18,
+    highlightPreTag: "\u0001",
+    highlightPostTag: "\u0002",
+  });
+  const [brands, chans] = await Promise.all([brandInfo(bids), channelInfo(lanesRes.hits.map((h) => h.cid))]);
+  const byBrand = new Map<string, ChannelRow[]>();
+  const brandHl = new Map<string, string | undefined>();
+  for (const h of lanesRes.hits) {
+    const c = chans.get(h.cid);
+    if (!c) continue;
+    const l = byBrand.get(h.bid) ?? [];
+    l.push(
+      lane(c, {
+        hl: q ? { ch: h._formatted?.ch, title: h._formatted?.title, desc: h._formatted?.desc } : undefined,
+        ev: { start: h.start * 1000, stop: h.stop * 1000, title: h.title },
+      }),
+    );
+    byBrand.set(h.bid, l);
+    if (q && !brandHl.has(h.bid)) brandHl.set(h.bid, h._formatted?.bname);
+  }
+  const items = bids
+    .map((bid) => brands.get(bid) && brandRow(brands.get(bid)!, byBrand.get(bid) ?? []))
+    .filter((b): b is BrandRow => !!b && b.lanes.length > 0)
+    .map((b) => ({ ...b, hl: brandHl.get(b.id) }));
+  return { items, total: page.estimatedTotalHits ?? items.length };
+}
+
+async function viaSql(q: string, sort: SortKey, f: ReturnType<typeof parseFilters>, offset: number, limit: number) {
+  const [where, params] = channelSql(f, q, 3);
+  const { rows } = await pool.query(
+    `WITH m AS (SELECT DISTINCT c.brand_id FROM channels c JOIN brands b ON b.id=c.brand_id WHERE ${where})
+     SELECT b.id, b.name, b.logo, b.category, b.grp, b.countries, count(*) OVER () total
+       FROM brands b JOIN m ON m.brand_id = b.id
+      ORDER BY ${sqlOrder(sort)} OFFSET $1 LIMIT $2`,
+    [offset, limit, ...params],
+  );
+  const bids = rows.map((r) => r.id as string);
+  const total = rows.length ? Number(rows[0].total) : offset > 0 ? offset : 0;
+  if (!bids.length) return { items: [], total };
+  const [w2, p2] = channelSql(f, q, 2);
+  const { rows: lanes } = await pool.query(
+    `SELECT c.id, c.name, c.logo, c.country, c.variant_count, c.brand_id
+       FROM channels c JOIN brands b ON b.id=c.brand_id
+      WHERE c.brand_id = ANY($1::text[]) AND ${w2}
+      ORDER BY c.rank, c.country`,
+    [bids, ...p2],
+  );
+  const byBrand = new Map<string, ChannelRow[]>();
+  for (const c of lanes) {
+    const l = byBrand.get(c.brand_id) ?? [];
+    l.push(lane(c));
+    byBrand.set(c.brand_id, l);
+  }
+  return { items: rows.map((b) => brandRow(b, byBrand.get(b.id) ?? [])), total };
+}

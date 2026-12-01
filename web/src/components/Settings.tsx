@@ -68,6 +68,26 @@ export function Settings() {
       </header>
       <div className="settings-body">
         {err && <div className="error">{err}</div>}
+        <section className="card">
+          <h2>Manage</h2>
+          <div className="arow">
+            <Link className="btn" href="/admin">Fix channels (merge / split / rename / logos)</Link>
+          </div>
+          <label className="arow">
+            <span>My country (shown first in grouped channels)</span>
+            <select
+              defaultValue={typeof localStorage !== "undefined" ? (localStorage.getItem("epg-country") ?? "") : ""}
+              onChange={(e) => (e.target.value ? localStorage.setItem("epg-country", e.target.value) : localStorage.removeItem("epg-country"))}
+            >
+              <option value="">Auto (browser region)</option>
+              {CATALOG.map((cc) => (
+                <option key={cc} value={cc}>
+                  {flag(cc)} {cc.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
         {authRequired && (
           <section className="card">
             <h3>Admin token</h3>

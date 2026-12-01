@@ -2,10 +2,13 @@ import { migrate, pool, seed } from "./db.js";
 import { Cancelled, TaskCtx, claimNext, enqueue, finish, publish } from "./tasks.js";
 import { ingest } from "./jobs/ingest.js";
 import { merge } from "./jobs/merge.js";
-import { reindex } from "./jobs/reindex.js";
+import { reindex, reindexChannels } from "./jobs/reindex.js";
+import { mirrorLogos, setLogo } from "./jobs/logos.js";
+import { enrich } from "./jobs/enrich.js";
+import { ensureBucket } from "./storage.js";
 import { env } from "./env.js";
 
-async function run(task: { id: number; type: string; source_id: number | null; force: boolean }) {
+async function run(task: { id: number; type: string; source_id: number | null; force: boolean; payload: Record<string, unknown> | null }) {
   const ctx = new TaskCtx(task.id, task.source_id);
   const t0 = Date.now();
   try {
@@ -15,10 +18,21 @@ async function run(task: { id: number; type: string; source_id: number | null; f
         msg = await ingest(ctx, task.force);
         break;
       case "merge":
-        msg = await merge(ctx);
+        msg = await merge(ctx, { diff: !!task.payload?.diff });
         break;
       case "reindex":
-        msg = await reindex(ctx);
+        msg = task.payload?.cids
+          ? await reindexChannels(ctx, task.payload.cids as string[], (task.payload.removed as string[]) ?? [])
+          : await reindex(ctx);
+        break;
+      case "logos":
+        msg = await mirrorLogos(ctx);
+        break;
+      case "logo":
+        msg = await setLogo(ctx, task.payload as never);
+        break;
+      case "enrich":
+        msg = await enrich(ctx);
         break;
       case "prune":
         msg = await prune(ctx);
@@ -75,12 +89,20 @@ async function schedule() {
       | null;
   const reindexAt = await last("reindex");
   if (!reindexAt || Date.now() - +reindexAt > 6 * 3600_000) await enqueue("reindex", null, "Sliding search window");
+  const enrichAt = await last("enrich");
+  if (!enrichAt || Date.now() - +enrichAt > 7 * 24 * 3600_000) await enqueue("enrich", null, "Weekly channel metadata");
+  // Retry failed logo downloads now and then (a few attempts max).
+  const { rowCount } = await pool.query(
+    `UPDATE images SET status='pending' WHERE status='failed' AND tries < 3 AND updated_at < now() - interval '1 day'`,
+  );
+  if (rowCount) await enqueue("logos", null, "Retry failed logos");
   const pruneAt = await last("prune");
   if (!pruneAt || Date.now() - +pruneAt > 24 * 3600_000) await enqueue("prune", null, "Daily cleanup");
 }
 
 async function main() {
   await migrate();
+  await ensureBucket();
   if (await seed()) console.log("Seeded default sources");
   // Crash recovery: anything left "running" belonged to a dead worker.
   const { rows: stale } = await pool.query(

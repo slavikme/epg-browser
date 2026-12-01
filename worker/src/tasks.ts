@@ -7,15 +7,15 @@ import { env } from "./env.js";
 export const redis = new Redis(env.redisUrl, { maxRetriesPerRequest: null });
 export const CHANNEL = "epg:tasks";
 
-export type TaskType = "ingest" | "merge" | "reindex" | "prune" | "delete-source";
+export type TaskType = "ingest" | "merge" | "reindex" | "prune" | "delete-source" | "logos" | "logo" | "enrich";
 
 export class Cancelled extends Error {}
 
-export async function enqueue(type: TaskType, sourceId: number | null = null, message = "Queued") {
+export async function enqueue(type: TaskType, sourceId: number | null = null, message = "Queued", payload?: unknown) {
   const { rows } = await pool.query(
-    `INSERT INTO tasks(type, source_id, message) VALUES ($1,$2,$3)
+    `INSERT INTO tasks(type, source_id, message, payload) VALUES ($1,$2,$3,$4)
      ON CONFLICT DO NOTHING RETURNING *`,
-    [type, sourceId, message],
+    [type, sourceId, message, payload == null ? null : JSON.stringify(payload)],
   );
   if (rows[0]) {
     await publish(rows[0]);
@@ -70,7 +70,10 @@ export async function claimNext() {
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
-      `SELECT * FROM tasks WHERE status='queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1`,
+      `SELECT * FROM tasks WHERE status='queued'
+        ORDER BY CASE type WHEN 'delete-source' THEN 0 WHEN 'ingest' THEN 1 WHEN 'merge' THEN 2 WHEN 'reindex' THEN 3 ELSE 4 END,
+                 (payload IS NULL), id
+        FOR UPDATE SKIP LOCKED LIMIT 1`,
     );
     if (!rows[0]) {
       await client.query("COMMIT");

@@ -1,34 +1,40 @@
 "use client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Lane, PX_PER_MIN, type Pick } from "./Lane";
 import { ChannelIcon } from "./ChannelIcon";
 import { TaskPill } from "./TaskPill";
+import { FilterSheet } from "./FilterSheet";
 import { useTasks } from "@/lib/client/useTasks";
 import { getNow, laneOffsets, useAnyOffset, useNow, useRulerT } from "@/lib/client/stores";
-import { Hl, cleanName, dayLabel, dur, flag, hasMark, hhmm } from "@/lib/client/format";
-import type { ChannelRow, Page, Prog } from "@/lib/types";
+import { Hl, cleanName, countryName, dayLabel, dur, flag, hasMark, hhmm, label, preferredCountry } from "@/lib/client/format";
+import {
+  DEFAULT_FILTERS, eventFilterCount, filterCount,
+  type BrandRow, type ChannelRow, type Filters, type Page, type Prog, type SortKey,
+} from "@/lib/types";
 
 const PAGE = 50;
 const DETAIL_H = 176;
-type Sel = { row: ChannelRow; p: Prog; caret: number };
+type Sel = { lane: ChannelRow; brand: BrandRow; p: Prog; caret: number };
+
+type Query = { q: string; mode: "now" | "all"; sort: SortKey; f: Filters };
+const enc = (f: Filters) =>
+  filterCount(f) ? btoa(unescape(encodeURIComponent(JSON.stringify(f)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") : "";
 
 /**
  * A lazily-paged result set. Pages are fetched only when the virtual list scrolls near
- * them, so a search is evaluated window-by-window ("filter while rendering") instead of
- * filtering thousands of channels up front.
+ * them, so a search is evaluated window-by-window instead of filtering everything up front.
  */
 class Dataset {
   total = -1;
   ms = 0;
-  pages = new Map<number, ChannelRow[]>();
+  pages = new Map<number, BrandRow[]>();
   pending = new Set<number>();
   ac = new AbortController();
   constructor(
-    public q: string,
-    public mode: "now" | "all",
-    private onChange: (d: Dataset, page: number, rows: ChannelRow[]) => void,
+    public query: Query,
+    private onChange: (d: Dataset, rows: BrandRow[]) => void,
   ) {}
   row(i: number) {
     return this.pages.get(Math.floor(i / PAGE))?.[i % PAGE];
@@ -37,18 +43,21 @@ class Dataset {
     if (this.pages.has(page) || this.pending.has(page) || this.ac.signal.aborted) return;
     if (this.total >= 0 && page * PAGE >= this.total) return;
     this.pending.add(page);
-    const qs = new URLSearchParams({ offset: String(page * PAGE), limit: String(PAGE) });
-    const url = this.q ? (qs.set("q", this.q), qs.set("mode", this.mode), `/api/search?${qs}`) : `/api/channels?${qs}`;
+    const { q, mode, sort, f } = this.query;
+    const qs = new URLSearchParams({ offset: String(page * PAGE), limit: String(PAGE), mode, sort });
+    if (q) qs.set("q", q);
+    const fe = enc(f);
+    if (fe) qs.set("f", fe);
     try {
-      const res = await fetch(url, { signal: this.ac.signal });
-      const data = (await res.json()) as Page<ChannelRow>;
+      const res = await fetch(`/api/list?${qs}`, { signal: this.ac.signal });
+      const data = (await res.json()) as Page<BrandRow>;
       const items = data.items ?? [];
       this.pages.set(page, items);
       if (page === 0 || this.total < 0) this.total = data.total ?? 0;
       // Search totals are estimates: a short page marks the real end of the list.
       if (items.length < PAGE) this.total = Math.min(this.total, page * PAGE + items.length);
       this.ms = data.ms ?? 0;
-      this.onChange(this, page, data.items ?? []);
+      this.onChange(this, items);
     } catch {
       /* aborted or network — retried on next scroll */
     } finally {
@@ -57,9 +66,22 @@ class Dataset {
   }
 }
 
+const load = <T,>(k: string, d: T): T => {
+  try {
+    const v = localStorage.getItem(k);
+    return v ? { ...d, ...JSON.parse(v) } : d;
+  } catch {
+    return d;
+  }
+};
+
 export function Guide() {
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<"now" | "all">("now");
+  const [filters, setFilters] = useState<Filters>(() => load("epg-filters", DEFAULT_FILTERS));
+  const [sort, setSort] = useState<SortKey>(() => (localStorage.getItem("epg-sort") as SortKey) || "default");
+  const [sheet, setSheet] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [, setVersion] = useState(0);
   const dsRef = useRef<Dataset | null>(null);
   const keyRef = useRef<string | null>(null);
@@ -69,15 +91,23 @@ export function Guide() {
   const [sel, setSel] = useState<Sel | null>(null);
   const anyOffset = useAnyOffset();
   const now = useNow();
+  const pref = useMemo(() => preferredCountry(), []);
   const searching = q.trim().length > 0;
-  const rowH = searching ? 96 : 76;
+  const nFilters = filterCount(filters);
+  const evFilters = eventFilterCount(filters) > 0;
+  const laneH = searching ? 96 : 76;
 
-  const onPage = useCallback((d: Dataset, _page: number, rows: ChannelRow[]) => {
+  useEffect(() => localStorage.setItem("epg-filters", JSON.stringify(filters)), [filters]);
+  useEffect(() => localStorage.setItem("epg-sort", sort), [sort]);
+
+  const onPage = useCallback((d: Dataset, rows: BrandRow[]) => {
     if (dsRef.current !== d) return;
     // Auto-scroll matched lanes to the matched programme (future matches) or "now".
-    if (d.q) {
+    if (d.query.q) {
       const t = getNow();
-      laneOffsets.setMany(rows.map((r) => [r.id, r.ev && r.ev.start > t ? r.ev.start - t + 10 * 60_000 : null]));
+      laneOffsets.setMany(
+        rows.flatMap((b) => b.lanes.map((r) => [r.id, r.ev && r.ev.start > t ? r.ev.start - t + 10 * 60_000 : null] as [string, number | null])),
+      );
     }
     setVersion((v) => v + 1);
   }, []);
@@ -86,18 +116,20 @@ export function Guide() {
   const { list: tasks } = useTasks();
   const dataEpoch = tasks.find((t) => (t.type === "merge" || t.type === "reindex") && t.status === "done")?.id ?? 0;
 
-  // New dataset per (query, mode, data epoch); the previous one's requests are aborted.
+  // New dataset per (query, mode, sort, filters, data epoch); the previous one's requests are aborted.
   // Re-running with the same key (e.g. this hidden route being shown again on Back) is a no-op.
+  const fKey = JSON.stringify(filters);
   useEffect(() => {
     const query = q.trim();
-    const key = `${query}\u0000${mode}\u0000${dataEpoch}`;
+    const view = [query, mode, sort, fKey].join("\u0000");
+    const key = `${view}\u0000${dataEpoch}`;
     if (keyRef.current === key) return;
-    const sameView = keyRef.current?.startsWith(`${query}\u0000${mode}\u0000`);
+    const sameView = keyRef.current?.startsWith(view + "\u0000");
     const t = setTimeout(
       () => {
         keyRef.current = key;
         dsRef.current?.ac.abort();
-        const d = new Dataset(query, mode, onPage);
+        const d = new Dataset({ q: query, mode, sort, f: JSON.parse(fKey) }, onPage);
         dsRef.current = d;
         setSel(null);
         if (!sameView) {
@@ -110,13 +142,13 @@ export function Guide() {
       query ? 90 : 0,
     );
     return () => clearTimeout(t);
-  }, [q, mode, onPage, dataEpoch]);
+  }, [q, mode, sort, fKey, onPage, dataEpoch]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
-      const lw = el.clientWidth >= 900 ? 180 : 92;
+      const lw = el.clientWidth >= 900 ? 190 : 96;
       setLeftW(lw);
       setLaneW(el.clientWidth - lw);
     });
@@ -124,22 +156,48 @@ export function Guide() {
     return () => ro.disconnect();
   }, []);
 
+  // Lanes in display order: the user's country first, then the rest as returned.
+  const lanesOf = useCallback(
+    (b: BrandRow) => {
+      const l = [...b.lanes];
+      const i = l.findIndex((x) => x.country === pref);
+      if (i > 0) l.unshift(...l.splice(i, 1));
+      return expanded.has(b.id) ? l : l.slice(0, 1);
+    },
+    [expanded, pref],
+  );
+
   const ds = dsRef.current;
   const count = Math.max(0, ds?.total ?? 0);
   const virt = useVirtualizer({
     count,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (i) => rowH + (sel && ds?.row(i)?.id === sel.row.id ? DETAIL_H : 0),
-    overscan: 6,
+    estimateSize: (i) => {
+      const b = ds?.row(i);
+      if (!b) return laneH;
+      return Math.max(1, lanesOf(b).length) * laneH + (sel && sel.brand.id === b.id ? DETAIL_H : 0);
+    },
+    overscan: 4,
   });
-  useEffect(() => virt.measure(), [rowH, sel, virt]);
+  useEffect(() => virt.measure(), [laneH, sel, expanded, virt]);
 
-  // Tapping a programme opens its details under the row; tapping it again closes them.
-  const onPick = useCallback<Pick>((row, p, rect) => {
-    const listX = scrollRef.current?.getBoundingClientRect().left ?? 0;
-    const caret = Math.min(Math.max(rect.left + rect.width / 2, listX + 120), listX + (scrollRef.current?.clientWidth ?? 0) - 20) - listX;
-    setSel((cur) => (cur && cur.row.id === row.id && cur.p.s === p.s ? null : { row, p, caret }));
-  }, []);
+  // Tapping a programme opens its details under the lane; tapping it again closes them.
+  const pickFor = useCallback(
+    (brand: BrandRow): Pick =>
+      (lane, p, rect) => {
+        const listX = scrollRef.current?.getBoundingClientRect().left ?? 0;
+        const w = scrollRef.current?.clientWidth ?? 0;
+        const caret = Math.min(Math.max(rect.left + rect.width / 2, listX + 120), listX + w - 20) - listX;
+        setSel((cur) => (cur && cur.lane.id === lane.id && cur.p.s === p.s ? null : { lane, brand, p, caret }));
+      },
+    [],
+  );
+  const picks = useRef(new Map<string, Pick>());
+  const pickOf = (b: BrandRow) => {
+    let f = picks.current.get(b.id);
+    if (!f) picks.current.set(b.id, (f = pickFor(b)));
+    return f;
+  };
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && setSel(null);
     window.addEventListener("keydown", k);
@@ -147,13 +205,21 @@ export function Guide() {
   }, []);
 
   const items = virt.getVirtualItems();
-  // Fetch the pages covering the visible window (+1 page ahead).
+  // Fetch the pages covering the visible window (+ half a page ahead).
   useEffect(() => {
     if (!ds || !items.length) return;
     const first = Math.floor(items[0].index / PAGE);
     const last = Math.floor((items[items.length - 1].index + PAGE / 2) / PAGE);
     for (let p = first; p <= last; p++) void ds.load(p);
   });
+
+  const toggle = (id: string) =>
+    setExpanded((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
 
   return (
     <div className="app">
@@ -179,6 +245,12 @@ export function Guide() {
             </button>
           )}
         </div>
+        <button className={`iconbtn filterbtn${nFilters ? " on" : ""}`} onClick={() => setSheet(true)} aria-label="Filters">
+          <svg viewBox="0 0 24 24">
+            <path d="M3 5h18l-7 8.5V19l-4 2v-7.5L3 5Z" />
+          </svg>
+          {nFilters > 0 && <span className="badge">{nFilters}</span>}
+        </button>
         <TaskPill />
         <Link href="/settings" className="iconbtn" aria-label="Sources & settings">
           <svg viewBox="0 0 24 24">
@@ -187,100 +259,126 @@ export function Guide() {
         </Link>
       </header>
       <div className="subbar">
-        {searching ? (
-          <>
-            <div className="seg">
-              <button className={mode === "now" ? "on" : ""} onClick={() => setMode("now")}>
-                On now
-              </button>
-              <button className={mode === "all" ? "on" : ""} onClick={() => setMode("all")}>
-                Upcoming
-              </button>
-            </div>
-            <span className="muted">
-              {ds && ds.total >= 0 ? `${ds.total.toLocaleString()} channels · ${ds.ms} ms` : "Searching…"}
-            </span>
-          </>
-        ) : (
-          <span className="muted">
-            {ds && ds.total >= 0 ? `${ds.total.toLocaleString()} channels` : "Loading…"} · now {hhmm(now)}
-          </span>
+        {searching && (
+          <div className="seg">
+            <button className={mode === "now" || evFilters ? "on" : ""} onClick={() => setMode("now")}>
+              On now
+            </button>
+            <button className={mode === "all" && !evFilters ? "on" : ""} disabled={evFilters} onClick={() => setMode("all")}
+              title={evFilters ? "Programme filters apply to what's on now" : undefined}>
+              Upcoming
+            </button>
+          </div>
         )}
+        <span className="muted grow ellipsis">
+          {ds && ds.total >= 0 ? `${ds.total.toLocaleString()} channels` : searching ? "Searching…" : "Loading…"}
+          {searching && ds && ds.total >= 0 ? ` · ${ds.ms} ms` : ` · now ${hhmm(now)}`}
+        </span>
+        <label className="sortsel">
+          <svg viewBox="0 0 24 24" aria-hidden>
+            <path d="M7 4 3 8h3v12h2V8h3L7 4Zm10 16 4-4h-3V4h-2v12h-3l4 4Z" />
+          </svg>
+          <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort">
+            <option value="default">{searching ? "Relevance" : "Default"}</option>
+            <option value="name">Name</option>
+            <option value="category">Category</option>
+            <option value="group">Group</option>
+          </select>
+        </label>
       </div>
 
       {laneW > 0 && <Ruler leftW={leftW} laneW={laneW} />}
       <div className="listwrap">
-      <div ref={scrollRef} className="list">
-        <div style={{ height: virt.getTotalSize(), position: "relative" }}>
-          {items.map((vi) => {
-            const row = ds?.row(vi.index);
-            const open = !!sel && !!row && sel.row.id === row.id;
-            return (
-              <div key={vi.key} className={`row${open ? " row-open" : ""}`} style={{ height: vi.size, transform: `translateY(${vi.start}px)` }}>
-                {row ? (
-                  <>
-                  <div className="row-main" style={{ height: rowH }}>
-                    <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}`} className="chan" style={{ width: leftW }}>
-                      <ChannelIcon src={row.icon} name={cleanName(row.name, row.country)} size={leftW > 100 ? 30 : 34} />
-                      <span className="chan-name" dir="auto">
-                        <Hl text={cleanName(row.hl?.ch, row.country)} fallback={cleanName(row.name, row.country)} />
-                      </span>
+        <div ref={scrollRef} className="list">
+          <div style={{ height: virt.getTotalSize(), position: "relative" }}>
+            {items.map((vi) => {
+              const b = ds?.row(vi.index);
+              if (!b)
+                return (
+                  <div key={vi.key} className="row" style={{ height: laneH, transform: `translateY(${vi.start}px)` }}>
+                    <div className="row-skel" />
+                  </div>
+                );
+              const lanes = lanesOf(b);
+              const more = b.lanes.length - 1;
+              const open = sel?.brand.id === b.id;
+              return (
+                <div key={vi.key} className={`row${open ? " row-open" : ""}`} style={{ height: vi.size, transform: `translateY(${vi.start}px)` }}>
+                  <div className="row-main">
+                    <div className="chan" style={{ width: leftW }}>
+                      <Link prefetch={false} href={`/channel/${encodeURIComponent(lanes[0]?.id ?? "")}`} className="chan-link">
+                        <ChannelIcon src={b.icon} name={b.name} size={leftW > 100 ? 30 : 34} />
+                        <span className="chan-name" dir="auto">
+                          <Hl text={(b as BrandRow & { hl?: string }).hl} fallback={b.name} />
+                        </span>
+                      </Link>
                       <span className="chan-meta">
-                        {flag(row.country)}
-                        {row.variants > 1 && <span className="alt-badge">⇄{row.variants}</span>}
+                        {b.lanes.length === 1 && b.lanes[0].variants > 1 && <span className="alt-badge">⇄{b.lanes[0].variants}</span>}
                       </span>
-                    </Link>
-                    <div className="lane-wrap">
-                      {laneW > 0 && (
-                        <Lane key={`${row.id}`} row={row} laneW={laneW} selS={open ? sel.p.s : undefined} onPick={onPick} />
+                      {more > 0 && (
+                        <button className={`lanes-toggle${expanded.has(b.id) ? " on" : ""}`} onClick={() => toggle(b.id)}
+                          title={b.lanes.map((l) => countryName(l.country)).join(", ")}>
+                          {b.lanes.slice(0, 3).map((l) => flag(l.country)).join("")}
+                          {b.lanes.length > 3 ? ` +${b.lanes.length - 3}` : ""} {expanded.has(b.id) ? "▴" : "▾"}
+                        </button>
                       )}
-                      {searching && hasMark(row.hl?.desc) && (
-                        <div className="snippet">
-                          <Hl text={row.hl?.desc} />
+                    </div>
+                    <div className="lanes">
+                      {lanes.map((row) => (
+                        <div key={row.id}>
+                          <div className="lane-wrap" style={{ height: laneH }}>
+                            <span className="lane-cc" title={countryName(row.country)}>{flag(row.country) || row.country}</span>
+                            {laneW > 0 && (
+                              <Lane key={row.id} row={row} laneW={laneW} selS={open && sel.lane.id === row.id ? sel.p.s : undefined} onPick={pickOf(b)} />
+                            )}
+                            {searching && hasMark(row.hl?.desc) && (
+                              <div className="snippet">
+                                <Hl text={row.hl?.desc} />
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      )}
+                      ))}
                     </div>
                   </div>
                   {open && <Details sel={sel} leftW={leftW} now={now} onClose={() => setSel(null)} />}
-                  </>
-                ) : (
-                  <div className="row-skel" />
-                )}
-              </div>
-            );
-          })}
-        </div>
-        {ds && ds.total === 0 && (
-          <div className="empty">
-            {searching ? (
-              <>Nothing {mode === "now" ? "on right now" : "upcoming"} matches “{q}”.</>
-            ) : (
-              <>
-                {tasks.some((t) => t.status === "running" || t.status === "queued") ? (
-                  <>
-                    Importing guides… <TaskPill /> — channels appear as soon as the first source is merged.
-                  </>
-                ) : (
-                  <>
-                    No channels yet. Add EPG sources in <Link href="/settings">Settings</Link>.
-                  </>
-                )}
-              </>
-            )}
+                </div>
+              );
+            })}
           </div>
-        )}
+          {ds && ds.total === 0 && (
+            <div className="empty">
+              {searching || nFilters ? (
+                <>
+                  Nothing {searching ? <>matches “{q}”</> : "matches"}
+                  {nFilters ? " with the current filters" : mode === "now" ? " right now" : ""}.
+                  {nFilters > 0 && (
+                    <>
+                      {" "}
+                      <button className="linkbtn" onClick={() => setFilters(DEFAULT_FILTERS)}>Reset filters</button>
+                    </>
+                  )}
+                </>
+              ) : tasks.some((t) => t.status === "running" || t.status === "queued") ? (
+                <>
+                  Importing guides… <TaskPill /> — channels appear as soon as the first source is merged.
+                </>
+              ) : (
+                <>
+                  No channels yet. Add EPG sources in <Link href="/settings">Settings</Link>.
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
-      </div>
-      <button
-        className={`fab${anyOffset ? " fab-on" : ""}`}
-        onClick={() => laneOffsets.resetAll()}
-        aria-label="Reset all guides to now"
-      >
+      <button className={`fab${anyOffset ? " fab-on" : ""}`} onClick={() => laneOffsets.resetAll()} aria-label="Reset all guides to now">
         <svg viewBox="0 0 24 24">
           <path d="M12 5V2L8 6l4 4V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7Z" />
         </svg>
         Now
       </button>
+      {sheet && <FilterSheet value={filters} onChange={setFilters} onClose={() => setSheet(false)} />}
     </div>
   );
 }
@@ -324,24 +422,24 @@ function Ruler({ leftW, laneW }: { leftW: number; laneW: number }) {
   );
 }
 
-/** Expanded programme card shown under the selected row. */
+/** Expanded programme card shown under the selected brand row. */
 function Details({ sel, leftW, now, onClose }: { sel: Sel; leftW: number; now: number; onClose: () => void }) {
-  const { row, p, caret } = sel;
+  const { lane, brand, p, caret } = sel;
   const live = p.s <= now && now < p.e;
-  const name = cleanName(row.name, row.country);
+  const href = `/channel/${encodeURIComponent(lane.id)}?t=${p.s}`;
   return (
     <div className="details" style={{ height: DETAIL_H }}>
       <span className="details-caret" style={{ left: caret }} />
       <div className="details-logo" style={{ width: leftW }}>
-        <ChannelIcon src={row.icon} name={name} size={leftW > 100 ? 72 : 52} />
+        <ChannelIcon src={lane.icon ?? brand.icon} name={brand.name} size={leftW > 100 ? 72 : 52} />
       </div>
       <div className="details-body">
         <div className="details-head">
           <h3 dir="auto">{p.t}</h3>
-          {p.c && <span className="details-cat">{p.c}</span>}
+          {p.c && <span className="details-cat">{label(p.c)}</span>}
         </div>
         <div className="details-when">
-          {dayLabel(p.s)} · {hhmm(p.s)}–{hhmm(p.e)} · {dur(p.e - p.s)}
+          {flag(lane.country)} {cleanName(lane.name, lane.country)} · {dayLabel(p.s)} · {hhmm(p.s)}–{hhmm(p.e)} · {dur(p.e - p.s)}
           {live && (
             <>
               {" "}
@@ -359,12 +457,12 @@ function Details({ sel, leftW, now, onClose }: { sel: Sel; leftW: number; now: n
         </p>
       </div>
       <div className="details-actions">
-        <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}?t=${p.s}`} className="act">
+        <Link prefetch={false} href={href} className="act">
           Full guide <b>›</b>
         </Link>
-        {row.variants > 1 && (
-          <Link prefetch={false} href={`/channel/${encodeURIComponent(row.id)}?t=${p.s}`} className="act">
-            Sources <b>⇄{row.variants}</b>
+        {lane.variants > 1 && (
+          <Link prefetch={false} href={href} className="act">
+            Sources <b>⇄{lane.variants}</b>
           </Link>
         )}
         <button className="act" onClick={onClose}>

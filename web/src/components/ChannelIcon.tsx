@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 
-/** Plain lazy <img> (thousands of remote logo hosts — no image optimiser), with a monogram fallback. */
+/** Logo from our own /img store (never a third-party host), with a monogram fallback. */
 export function ChannelIcon({ src, name, size = 36 }: { src: string | null; name: string; size?: number }) {
   const [failed, setFailed] = useState(false);
   const letters = name
@@ -11,7 +11,7 @@ export function ChannelIcon({ src, name, size = 36 }: { src: string | null; name
     .map((w) => w[0] ?? "")
     .join("")
     .toUpperCase();
-  if (!src || failed)
+  if (!src || !src.startsWith("/") || failed)
     return (
       <span className="icon icon-fallback" style={{ width: size, height: size, fontSize: size * 0.36 }}>
         {letters}

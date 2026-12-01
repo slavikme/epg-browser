@@ -13,23 +13,85 @@ export const INDEX = "events";
  * (start <= now < stop), so the index never needs touching as the clock moves; it is
  * rebuilt periodically only to slide the window forward.
  */
+const SETTINGS = {
+  searchableAttributes: ["bname", "ch", "title", "sub", "desc"],
+  filterableAttributes: [
+    "start", "stop", "cid", "bid", "country", "genres", "kind", "year", "hasDesc", "dur", "chCat", "chGrp", "hasLogo",
+  ],
+  sortableAttributes: ["start", "bname", "chCat", "chGrp"],
+  displayedAttributes: ["cid", "bid", "ch", "bname", "title", "desc", "start", "stop"],
+  rankingRules: ["words", "typo", "proximity", "attribute", "sort", "exactness", "start:asc"],
+  pagination: { maxTotalHits: 50000 },
+  faceting: { maxValuesPerFacet: 300 },
+};
+
+const SELECT = `
+  SELECT p.variant_id, extract(epoch from p.start_at)::bigint s, extract(epoch from p.stop_at)::bigint e,
+         p.title, p.sub_title sub, left(p.descr, 300) d, p.genres, p.kind, p.year,
+         c.id cid, c.brand_id bid, c.name ch, b.name bname, c.country, c.category, c.grp, c.logo
+    FROM programmes p JOIN channels c ON c.primary_variant = p.variant_id JOIN brands b ON b.id = c.brand_id
+   WHERE p.stop_at > now() - $1::interval AND p.start_at < now() + $2::interval`;
+
+type Row = Record<string, unknown> & { s: string; e: string };
+const toDoc = (r: Row) => ({
+  id: `${r.variant_id}_${r.s}`,
+  cid: r.cid,
+  bid: r.bid,
+  ch: r.ch,
+  bname: r.bname,
+  title: r.title,
+  sub: r.sub,
+  desc: r.d,
+  hasDesc: !!r.d,
+  start: Number(r.s),
+  stop: Number(r.e),
+  dur: Math.round((Number(r.e) - Number(r.s)) / 60),
+  country: r.country,
+  genres: r.genres ?? [],
+  kind: r.kind ?? "other",
+  year: r.year,
+  chCat: r.category ?? "none",
+  chGrp: r.grp ?? "none",
+  hasLogo: !!r.logo,
+});
+
+async function waitAll(ctx: TaskCtx, uids: number[], base: number, label: string) {
+  for (;;) {
+    const open = uids.length ? (await meili.tasks.getTasks({ uids, statuses: ["enqueued", "processing"], limit: 1 })).total : 0;
+    const failed = uids.length ? await meili.tasks.getTasks({ uids, statuses: ["failed"], limit: 1 }) : null;
+    if (failed?.results[0]) throw new Error(`Meilisearch: ${failed.results[0].error?.message}`);
+    const done = uids.length - open;
+    await ctx.progress(base + (1 - base) * (done / Math.max(uids.length, 1)), `Indexed ${done} / ${uids.length} batches (${label})`);
+    if (open === 0) return;
+    await ctx.checkCancel();
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** Incremental: replace the documents of a few channels after an admin edit. */
+export async function reindexChannels(ctx: TaskCtx, cids: string[], removed: string[]) {
+  await ctx.stage("index", `Updating ${cids.length + removed.length} channels in search`);
+  const idx = meili.index(INDEX);
+  const all = [...cids, ...removed];
+  const uids: number[] = [];
+  for (let i = 0; i < all.length; i += 200) {
+    const part = all.slice(i, i + 200).map((c) => JSON.stringify(c)).join(",");
+    uids.push((await idx.deleteDocuments({ filter: `cid IN [${part}]` })).taskUid);
+  }
+  const { rows } = await pool.query<Row>(`${SELECT} AND c.id = ANY($3::text[])`, [
+    `${env.indexPastH} hours`, `${env.indexFutureH} hours`, cids,
+  ]);
+  for (let i = 0; i < rows.length; i += 20000) uids.push((await idx.addDocuments(rows.slice(i, i + 20000).map(toDoc))).taskUid);
+  await waitAll(ctx, uids, 0.2, `${rows.length.toLocaleString()} events`);
+  return `${rows.length.toLocaleString()} events updated for ${all.length} channels`;
+}
+
 export async function reindex(ctx: TaskCtx) {
   await ctx.stage("index", "Preparing search index");
   const tmp = `${INDEX}_${Date.now()}`;
   await meili.createIndex(tmp, { primaryKey: "id" }).waitTask();
   const idx = meili.index(tmp);
-  await idx
-    .updateSettings({
-      searchableAttributes: ["ch", "title", "desc"],
-      filterableAttributes: ["start", "stop", "cid", "country"],
-      sortableAttributes: ["start"],
-      displayedAttributes: ["id", "cid", "ch", "title", "desc", "start", "stop", "country", "icon"],
-      // Ranking: textual relevance first, then earlier events.
-      rankingRules: ["words", "typo", "proximity", "attribute", "exactness", "start:asc"],
-      pagination: { maxTotalHits: 20000 },
-      faceting: { maxValuesPerFacet: 10 },
-    })
-    .waitTask();
+  await idx.updateSettings(SETTINGS).waitTask();
 
   const client = await pool.connect();
   let sent = 0;
@@ -38,33 +100,15 @@ export async function reindex(ctx: TaskCtx) {
     await client.query("BEGIN READ ONLY");
     const window = [`${env.indexPastH} hours`, `${env.indexFutureH} hours`];
     const { rows: cnt } = await client.query(
-      `SELECT count(*)::int n FROM programmes p JOIN channels c ON c.primary_variant = p.variant_id
-        WHERE p.stop_at > now() - $1::interval AND p.start_at < now() + $2::interval`,
+      `SELECT count(*)::int n FROM (${SELECT}) x`,
       window,
     );
     const total = cnt[0].n || 1;
-    await client.query(
-      `DECLARE cur NO SCROLL CURSOR FOR
-       SELECT p.variant_id, extract(epoch from p.start_at)::bigint s, extract(epoch from p.stop_at)::bigint e,
-              p.title, left(p.descr, 400) d, c.id cid, c.name ch, c.country, c.icon
-         FROM programmes p JOIN channels c ON c.primary_variant = p.variant_id
-        WHERE p.stop_at > now() - $1::interval AND p.start_at < now() + $2::interval`,
-      window,
-    );
+    await client.query(`DECLARE cur NO SCROLL CURSOR FOR ${SELECT}`, window);
     for (;;) {
-      const { rows } = await client.query("FETCH 20000 FROM cur");
+      const { rows } = await client.query<Row>("FETCH 20000 FROM cur");
       if (!rows.length) break;
-      const docs = rows.map((r) => ({
-        id: `${r.variant_id}_${r.s}`,
-        cid: r.cid,
-        ch: r.ch,
-        title: r.title,
-        desc: r.d,
-        start: Number(r.s),
-        stop: Number(r.e),
-        country: r.country,
-        icon: r.icon,
-      }));
+      const docs = rows.map(toDoc);
       pending.push(idx.addDocuments(docs).then((t) => t.taskUid));
       sent += docs.length;
       await ctx.checkCancel();
@@ -76,29 +120,12 @@ export async function reindex(ctx: TaskCtx) {
   }
   const uids = await Promise.all(pending);
 
-  // Wait for Meilisearch to process every batch, reporting its progress.
   await ctx.stage("index", "Indexing in Meilisearch");
-  for (;;) {
-    const open = uids.length
-      ? (await meili.tasks.getTasks({ uids, statuses: ["enqueued", "processing"], limit: 1 })).total
-      : 0;
-    const failed = uids.length
-      ? await meili.tasks.getTasks({ uids, statuses: ["failed"], limit: 1 })
-      : null;
-    if (failed?.results[0]) throw new Error(`Meilisearch: ${failed.results[0].error?.message}`);
-    const done = uids.length - open;
-    await ctx.progress(
-      0.3 + 0.7 * (done / Math.max(uids.length, 1)),
-      `Indexed ${done} / ${uids.length} batches (${sent.toLocaleString()} events)`,
-    );
-    if (open === 0) break;
-    try {
-      await ctx.checkCancel();
-    } catch (e) {
-      await meili.deleteIndexIfExists(tmp);
-      throw e;
-    }
-    await new Promise((r) => setTimeout(r, 1000));
+  try {
+    await waitAll(ctx, uids, 0.3, `${sent.toLocaleString()} events`);
+  } catch (e) {
+    await meili.deleteIndexIfExists(tmp);
+    throw e;
   }
 
   // Atomic swap; the old index ends up under the tmp name and is dropped.
