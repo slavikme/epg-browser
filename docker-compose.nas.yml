@@ -1,7 +1,7 @@
 # Overrides for a home server / NAS (e.g. Synology):
 #   docker compose -f docker-compose.yml -f docker-compose.nas.yml up -d --build
 # Internal services publish no host ports (avoids clashes with the NAS's own Postgres etc.),
-# only the web UI is exposed, on WEB_PORT (default 8098). Put ADMIN_TOKEN in .env.
+# only the web UI is exposed, on WEB_PORT (set WEB_PORT=8098 and ADMIN_TOKEN in .env).
 services:
   postgres:
     ports: !reset []
@@ -18,5 +18,4 @@ services:
   worker:
     restart: unless-stopped
   web:
-    ports: !override ["${WEB_PORT:-8098}:3000"]
     restart: unless-stopped

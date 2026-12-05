@@ -80,7 +80,7 @@ services:
   web:
     build: ./web
     environment: *appenv
-    ports: ["3000:3000"]
+    ports: ["${WEB_PORT:-3000}:3000"]
     depends_on:
       worker: { condition: service_started }
     restart: unless-stopped
