@@ -91,6 +91,22 @@ docker compose up -d postgres meilisearch redis
 - Channels are grouped into **brands** across countries only when the name is distinctive (has a non-generic word of 3+ letters), so "News 24" in two countries is *not* auto-merged; those show up as admin *Suggestions* instead.
 - Admin fixes (`variant_moves`, `channel_edits`, `brand_edits`) are keyed on stable ids and re-applied on every merge. An edit triggers a diff merge that re-indexes only the changed channels (seconds, not minutes).
 
+## Database migrations
+
+Schema changes live in `worker/src/migrations/NNNN_name.sql`. The worker applies pending ones on start, in order, each in a transaction, and records them in `schema_migrations` with a checksum.
+- Never edit an applied migration; add the next number instead. The worker refuses to start on a checksum mismatch.
+- Data fixes go in migrations too, not in hand-run SQL against a live database.
+- `npx tsx src/migrate-cli.ts [--status]` (in `worker/`, with `DATABASE_URL`) runs migrations or shows their status.
+- `scripts/test-migrations.sh` verifies them locally against an empty database, a copy of production's schema, and the dev database.
+
+## Deploying to production (NAS)
+
+```bash
+scripts/deploy-nas.sh
+```
+
+This deploys the committed, pushed `HEAD`. If production has pending migrations, it first runs `scripts/test-migrations.sh` and backs up the production database to `backups/` on the NAS (the last 5 are kept). Then it ships the code with `git archive`, rebuilds, restarts, and checks that the migrations applied and the web UI responds. Production uses `docker-compose.nas.yml` (no internal host ports, `WEB_PORT=8098`, secrets in the NAS's `.env`).
+
 ## Deploying the web tier to Vercel
 
 `web/` is a standard Next.js app and is stateless. On Vercel, point `DATABASE_URL`, `MEILI_URL`/`MEILI_MASTER_KEY` and `REDIS_URL` at managed services (e.g. Neon, Meilisearch Cloud, Upstash). The worker is a long-running process, so run it on a container host (Fly.io, Railway, a VM), not on Vercel.

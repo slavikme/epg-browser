@@ -1,12 +1,12 @@
 import pg from "pg";
-import { readFileSync } from "node:fs";
+import { runMigrations } from "./migrate.js";
 import { env } from "./env.js";
 
 export const pool = new pg.Pool({ connectionString: env.databaseUrl, max: 8 });
 
+/** Apply pending file migrations (src/migrations). */
 export async function migrate() {
-  const sql = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
-  await pool.query(sql);
+  await runMigrations(pool);
 }
 
 export const CATALOG =
