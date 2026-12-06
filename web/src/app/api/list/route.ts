@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { meili, INDEX } from "@/lib/server/meili";
 import { pool } from "@/lib/server/db";
 import { imgUrl } from "@/lib/server/storage";
-import { channelSql, meiliFilter, meiliSort, parseFilters, sqlOrder } from "@/lib/server/filters";
+import { channelSql, meiliFilter, meiliSort, meiliSortLegacy, parseFilters, vendorOrder } from "@/lib/server/filters";
 import { eventFilterCount, type BrandRow, type ChannelRow, type SortKey } from "@/lib/types";
 
 type Hit = {
@@ -36,7 +36,12 @@ export async function GET(req: NextRequest) {
 }
 
 async function brandInfo(bids: string[]) {
-  const { rows } = await pool.query(`SELECT id, name, logo, category, grp, countries FROM brands WHERE id = ANY($1::text[])`, [bids]);
+  const { rows } = await pool.query(
+    `SELECT b.id, b.name, b.logo, b.category, b.grp, b.countries, be.grp vendor
+       FROM brands b LEFT JOIN brand_edits be ON be.brand_id = b.id AND be.grp IS NOT NULL
+      WHERE b.id = ANY($1::text[])`,
+    [bids],
+  );
   return new Map(rows.map((r) => [r.id as string, r]));
 }
 async function channelInfo(cids: string[]) {
@@ -60,6 +65,7 @@ const brandRow = (b: Record<string, unknown>, lanes: ChannelRow[]): BrandRow => 
   icon: imgUrl(b.logo as string | null),
   category: b.category as string | null,
   grp: b.grp as string | null,
+  vendor: (b.vendor as string | null) ?? null,
   countries: b.countries as string[],
   lanes,
 });
@@ -69,8 +75,12 @@ async function viaSearch(q: string, mode: string, sort: SortKey, f: ReturnType<t
   const filter = meiliFilter(f, mode, nowS);
   const idx = meili.index(INDEX);
   // 1) one hit per brand → the page of brands, in rank/sort order
-  const page = await idx.search<Hit>(q, {
-    filter, distinct: "bid", offset, limit, sort: meiliSort(sort, q), attributesToRetrieve: ["bid"],
+  const first = (s: string[] | undefined) =>
+    idx.search<Hit>(q, { filter, distinct: "bid", offset, limit, sort: s, attributesToRetrieve: ["bid"] });
+  // The vendor sort keys exist only once the index has been rebuilt with them; until then sort the old way.
+  const page = await first(meiliSort(sort, q)).catch((e) => {
+    if (/sortable|vName|vCat|ven\b/i.test((e as Error).message)) return first(meiliSortLegacy(sort, q));
+    throw e;
   });
   const bids = page.hits.map((h) => h.bid);
   if (!bids.length) return { items: [], total: page.estimatedTotalHits ?? 0 };
@@ -106,16 +116,33 @@ async function viaSearch(q: string, mode: string, sort: SortKey, f: ReturnType<t
     .map((bid) => brands.get(bid) && brandRow(brands.get(bid)!, byBrand.get(bid) ?? []))
     .filter((b): b is BrandRow => !!b && b.lanes.length > 0)
     .map((b) => ({ ...b, hl: brandHl.get(b.id) }));
-  return { items, total: page.estimatedTotalHits ?? items.length };
+  return { items: clusterVendors(items), total: page.estimatedTotalHits ?? items.length };
+}
+
+/** Relevance order can't keep a vendor together across pages; at least keep it together within the page. */
+function clusterVendors(items: BrandRow[]) {
+  const out: BrandRow[] = [];
+  const done = new Set<string>();
+  for (const b of items) {
+    if (!b.vendor) { out.push(b); continue; }
+    if (done.has(b.vendor)) continue;
+    done.add(b.vendor);
+    out.push(...items.filter((x) => x.vendor === b.vendor));
+  }
+  return out;
 }
 
 async function viaSql(q: string, sort: SortKey, f: ReturnType<typeof parseFilters>, offset: number, limit: number) {
   const [where, params] = channelSql(f, q, 3);
   const { rows } = await pool.query(
-    `WITH m AS (SELECT DISTINCT c.brand_id FROM channels c JOIN brands b ON b.id=c.brand_id WHERE ${where})
-     SELECT b.id, b.name, b.logo, b.category, b.grp, b.countries, count(*) OVER () total
-       FROM brands b JOIN m ON m.brand_id = b.id
-      ORDER BY ${sqlOrder(sort)} OFFSET $1 LIMIT $2`,
+    `WITH m AS (SELECT DISTINCT c.brand_id FROM channels c JOIN brands b ON b.id=c.brand_id WHERE ${where}),
+     r AS (SELECT b.id, b.name, b.logo, b.category, b.grp, b.countries, b.rank, be.grp vendor
+             FROM brands b JOIN m ON m.brand_id = b.id
+             LEFT JOIN brand_edits be ON be.brand_id = b.id AND be.grp IS NOT NULL),
+     k AS (SELECT r.*, count(*) OVER () total,
+                  min(lower(name)) OVER w gname, min(rank) OVER w grank, min(category) OVER w gcat
+             FROM r WINDOW w AS (PARTITION BY coalesce(vendor, chr(1) || id)))
+     SELECT * FROM k ORDER BY ${vendorOrder(sort)} OFFSET $1 LIMIT $2`,
     [offset, limit, ...params],
   );
   const bids = rows.map((r) => r.id as string);

@@ -38,7 +38,16 @@ export function meiliFilter(f: Filters, mode: string, nowS: number) {
   return p.join(" AND ");
 }
 
+/** Search sort. Vendor rows share vName/vCat (their vendor's first name / category), so a vendor stays together. */
 export function meiliSort(sort: SortKey, q: string) {
+  const v = ["vName:asc", "ven:asc", "bname:asc"];
+  if (sort === "name") return v;
+  if (sort === "category") return ["vCat:asc", ...v];
+  if (sort === "group") return ["chGrp:asc", ...v];
+  return q ? undefined : v;
+}
+/** The same sorts without the vendor keys: used until the index has been rebuilt with them. */
+export function meiliSortLegacy(sort: SortKey, q: string) {
   if (sort === "name") return ["bname:asc"];
   if (sort === "category") return ["chCat:asc", "bname:asc"];
   if (sort === "group") return ["chGrp:asc", "bname:asc"];
@@ -67,4 +76,13 @@ export function sqlOrder(sort: SortKey) {
   if (sort === "category") return "b.category NULLS LAST, lower(b.name), b.id";
   if (sort === "group") return "b.grp NULLS LAST, lower(b.name), b.id";
   return "b.rank, lower(b.name), b.id";
+}
+/** Order over the vendor-keyed rows of /api/list (columns gname, grank, gcat, vendor, name, grp, rank, id):
+ *  a vendor's rows sort as one block, placed where its first member would be, and stay contiguous. */
+export function vendorOrder(sort: SortKey) {
+  const tail = "vendor NULLS FIRST, lower(name), id";
+  if (sort === "name") return `gname, ${tail}`;
+  if (sort === "category") return `gcat NULLS LAST, gname, ${tail}`;
+  if (sort === "group") return `grp NULLS LAST, gname, ${tail}`;
+  return `grank, vendor NULLS FIRST, rank, lower(name), id`;
 }

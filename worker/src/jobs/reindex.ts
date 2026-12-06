@@ -18,18 +18,22 @@ const SETTINGS = {
   filterableAttributes: [
     "start", "stop", "cid", "bid", "country", "genres", "kind", "year", "hasDesc", "dur", "chCat", "chGrp", "hasLogo",
   ],
-  sortableAttributes: ["start", "bname", "chCat", "chGrp"],
+  sortableAttributes: ["start", "bname", "chCat", "chGrp", "vName", "vCat", "ven"],
   displayedAttributes: ["cid", "bid", "ch", "bname", "title", "desc", "start", "stop"],
   rankingRules: ["words", "typo", "proximity", "attribute", "sort", "exactness", "start:asc"],
   pagination: { maxTotalHits: 50000 },
   faceting: { maxValuesPerFacet: 300 },
 };
 
+// Hand-set vendors (brand_edits.grp): every row of a vendor gets the vendor's first name / category as its sort key.
 const SELECT = `
-  SELECT p.variant_id, extract(epoch from p.start_at)::bigint s, extract(epoch from p.stop_at)::bigint e,
+  WITH v AS (SELECT brand_id, grp FROM brand_edits WHERE grp IS NOT NULL),
+       vk AS (SELECT v.grp, min(lower(b.name)) vname, min(b.category) vcat FROM v JOIN brands b ON b.id = v.brand_id GROUP BY v.grp)
+  SELECT v.grp ven, coalesce(vk.vname, lower(b.name)) vname, coalesce(vk.vcat, b.category) vcat, p.variant_id, extract(epoch from p.start_at)::bigint s, extract(epoch from p.stop_at)::bigint e,
          p.title, p.sub_title sub, left(p.descr, 300) d, p.genres, p.kind, p.year,
          c.id cid, c.brand_id bid, c.name ch, b.name bname, c.country, c.category, c.grp, c.logo
     FROM programmes p JOIN channels c ON c.primary_variant = p.variant_id JOIN brands b ON b.id = c.brand_id
+    LEFT JOIN v ON v.brand_id = b.id LEFT JOIN vk ON vk.grp = v.grp
    WHERE p.stop_at > now() - $1::interval AND p.start_at < now() + $2::interval`;
 
 type Row = Record<string, unknown> & { s: string; e: string };
@@ -53,6 +57,9 @@ const toDoc = (r: Row) => ({
   chCat: r.category ?? "none",
   chGrp: r.grp ?? "none",
   hasLogo: !!r.logo,
+  ven: (r.ven as string | null) ?? "",
+  vName: r.vname,
+  vCat: (r.vcat as string | null) ?? "~",
 });
 
 async function waitAll(ctx: TaskCtx, uids: number[], base: number, label: string) {

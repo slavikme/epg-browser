@@ -400,3 +400,9 @@ html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-siz
 .spin { width: 20px; height: 20px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .lane-var { margin-left: 4px; font-size: 11px; font-weight: 600; color: var(--text); }
+/* vendor label above a vendor's rows; the pinned copy stays at the top of the list while its rows scroll */
+.vhead { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box; font-size: 12px; font-weight: 700;
+  letter-spacing: .4px; text-transform: uppercase; color: var(--accent); background: var(--panel); border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vhead::before { content: "▣"; font-size: 11px; opacity: .8; }
+.vhead-pin { position: absolute; top: 0; left: 0; right: 0; z-index: 4; pointer-events: none; box-shadow: 0 2px 6px #0006; }

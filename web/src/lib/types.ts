@@ -64,6 +64,8 @@ export type Task = {
 // ---------------------------------------------------------------- brands + filters
 /** A brand row in the guide: one channel across countries; `lanes` are the matching countries. */
 export type BrandRow = {
+  /** Vendor set by hand (brand_edits.grp): rows of one vendor are listed together under a label. */
+  vendor?: string | null;
   id: string;
   name: string;
   icon: string | null;
