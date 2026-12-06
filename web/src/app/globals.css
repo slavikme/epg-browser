@@ -392,3 +392,10 @@ html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-siz
 /* iOS Safari tints the status-bar area from a sticky/fixed element touching the top (else theme-color):
    keep the headers sticky so the area above the bar is exactly the bar's colour, with no fade. */
 .topbar, .chhead { position: sticky; top: 0; }
+/* pull-to-refresh indicator above the channel list */
+.ptr { position: absolute; top: 0; left: 0; right: 0; z-index: 4; display: flex; align-items: center; justify-content: center;
+  overflow: hidden; pointer-events: none; color: var(--muted); font-size: 20px; }
+.ptr-arrow { transition: transform .15s; }
+.ptr-arrow.ready { transform: rotate(180deg); color: var(--accent); }
+.spin { width: 20px; height: 20px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

@@ -165,10 +165,48 @@ export function Guide() {
   // New dataset per (query, mode, sort, filters, data epoch); the previous one's requests are aborted.
   // Re-running with the same key (e.g. this hidden route being shown again on Back) is a no-op.
   const fKey = JSON.stringify(filters);
+  // Pull-to-refresh: pulling down while the list is at the top reloads it (bumps `reloadN`).
+  const [reloadN, setReloadN] = useState(0);
+  const [pull, setPull] = useState(0);
+  const [reloading, setReloading] = useState(false);
+  const PULL_AT = 64;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let y0: number | null = null;
+    let d = 0;
+    const start = (e: TouchEvent) => {
+      y0 = el.scrollTop <= 0 && e.touches.length === 1 ? e.touches[0].clientY : null;
+      d = 0;
+    };
+    const move = (e: TouchEvent) => {
+      if (y0 == null) return;
+      const dy = e.touches[0].clientY - y0;
+      if (dy <= 0 || el.scrollTop > 0) { if (d) setPull((d = 0)); return; }
+      d = Math.min(110, dy * 0.5);
+      setPull(d);
+    };
+    const end = () => {
+      if (y0 != null && d >= PULL_AT) { setReloading(true); setReloadN((n) => n + 1); }
+      y0 = null;
+      d = 0;
+      setPull(0);
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: true });
+    el.addEventListener("touchend", end);
+    el.addEventListener("touchcancel", end);
+    return () => {
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+      el.removeEventListener("touchend", end);
+      el.removeEventListener("touchcancel", end);
+    };
+  }, []);
   useEffect(() => {
     const query = q.trim();
     const view = [query, mode, sort, fKey].join("\u0000");
-    const key = `${view}\u0000${dataEpoch}`;
+    const key = `${view}\u0000${dataEpoch}\u0000${reloadN}`;
     if (keyRef.current === key) return;
     const sameView = keyRef.current?.startsWith(view + "\u0000");
     const t = setTimeout(
@@ -182,13 +220,13 @@ export function Guide() {
           if (!query) laneOffsets.resetAll();
           scrollRef.current?.scrollTo({ top: 0 });
         }
-        void d.load(0);
+        void Promise.resolve(d.load(0)).finally(() => setReloading(false));
         setVersion((v) => v + 1);
       },
       query ? 90 : 0,
     );
     return () => clearTimeout(t);
-  }, [q, mode, sort, fKey, onPage, dataEpoch]);
+  }, [q, mode, sort, fKey, onPage, dataEpoch, reloadN]);
 
   const selModeRef = useRef(selMode);
   useLayoutEffect(() => {
@@ -363,6 +401,11 @@ export function Guide() {
 
       {laneW > 0 && <Ruler leftW={leftW} laneW={laneW} />}
       <div className="listwrap">
+        {(pull > 0 || reloading) && (
+          <div className="ptr" style={{ height: reloading ? 44 : pull }}>
+            {reloading ? <span className="spin" /> : <span className={`ptr-arrow${pull >= PULL_AT ? " ready" : ""}`}>↓</span>}
+          </div>
+        )}
         <div ref={scrollRef} className="list">
           <div style={{ height: virt.getTotalSize(), position: "relative" }}>
             {items.map((vi) => {
