@@ -389,3 +389,6 @@ pre { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto;
 /* No pinch/double-tap zoom, and no iOS auto-zoom when a field is focused (it zooms on inputs under 16px). */
 html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 @media (pointer: coarse) { input, select, textarea { font-size: 16px !important; } }
+/* iOS Safari tints the status-bar area from a sticky/fixed element touching the top (else theme-color):
+   keep the headers sticky so the area above the bar is exactly the bar's colour, with no fade. */
+.topbar, .chhead { position: sticky; top: 0; }
