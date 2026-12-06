@@ -11,6 +11,14 @@ type Op =
   | { op: "brand"; id: string; name?: string | null; category?: string | null; grp?: string | null; logo?: null }
   | { op: "channel"; id: string; name?: string | null; category?: string | null; grp?: string | null; logo?: null }
   | { op: "reset"; kind: "brand" | "channel" | "variant"; id: string; sourceId?: number; xmlId?: string };
+type Req = Op | { op: "bulk"; ops: Op[] };
+
+const setBrand = (channel: string, brand: string) =>
+  pool.query(
+    `INSERT INTO channel_edits (channel_id, brand_id) VALUES ($1,$2)
+     ON CONFLICT (channel_id) DO UPDATE SET brand_id=excluded.brand_id, updated_at=now()`,
+    [channel, brand],
+  );
 
 const clean = (v: unknown) => (typeof v === "string" ? v.trim() || null : v === null ? null : undefined);
 
@@ -21,13 +29,23 @@ const clean = (v: unknown) => (typeof v === "string" ? v.trim() || null : v === 
 export async function POST(req: NextRequest) {
   const denied = requireAdmin(req);
   if (denied) return denied;
-  const b = (await req.json()) as Op;
-  const setBrand = (channel: string, brand: string) =>
-    pool.query(
-      `INSERT INTO channel_edits (channel_id, brand_id) VALUES ($1,$2)
-       ON CONFLICT (channel_id) DO UPDATE SET brand_id=excluded.brand_id, updated_at=now()`,
-      [channel, brand],
-    );
+  const b = (await req.json()) as Req;
+  let label: string;
+  try {
+    if (b.op === "bulk") {
+      if (!Array.isArray(b.ops) || !b.ops.length || b.ops.length > 5000) return Response.json({ error: "1–5000 ops required" }, { status: 400 });
+      for (const o of b.ops) await apply(o);
+      label = `Bulk edit (${b.ops.length})`;
+    } else label = await apply(b);
+  } catch (e) {
+    return Response.json({ error: (e as Error).message }, { status: 400 });
+  }
+  const task = await enqueue("merge", null, label, false, { diff: true });
+  return Response.json({ ok: true, task });
+}
+
+/** Store one edit; returns a label for the merge task. */
+async function apply(b: Op): Promise<string> {
   let label: string;
   switch (b.op) {
     case "merge-brands": {
@@ -49,7 +67,7 @@ export async function POST(req: NextRequest) {
       if (!target) {
         // Split out into a new channel of the same country.
         const { rows } = await pool.query(`SELECT canonical_id FROM src_channels WHERE source_id=$1 AND xml_id=$2`, [b.sourceId, b.xmlId]);
-        if (!rows[0]) return Response.json({ error: "Variant not found" }, { status: 404 });
+        if (!rows[0]) throw new Error("Variant not found");
         const cc = String(rows[0].canonical_id).split("|")[0];
         target = `${cc}|${String(rows[0].canonical_id).split("|")[1]}~${b.sourceId}.${b.xmlId}`;
       }
@@ -66,7 +84,7 @@ export async function POST(req: NextRequest) {
       const table = b.op === "brand" ? "brand_edits" : "channel_edits";
       const key = b.op === "brand" ? "brand_id" : "channel_id";
       const fields = (["name", "category", "grp", "logo"] as const).filter((k) => k in b);
-      if (!fields.length) return Response.json({ error: "Nothing to change" }, { status: 400 });
+      if (!fields.length) throw new Error("Nothing to change");
       const vals = fields.map((k) => clean((b as Record<string, unknown>)[k]));
       await pool.query(
         `INSERT INTO ${table} (${key}, ${fields.join(",")}) VALUES ($1, ${fields.map((_, i) => `$${i + 2}`).join(",")})
@@ -83,8 +101,7 @@ export async function POST(req: NextRequest) {
       label = `Undo ${b.kind} edits`;
       break;
     default:
-      return Response.json({ error: "Unknown op" }, { status: 400 });
+      throw new Error("Unknown op");
   }
-  const task = await enqueue("merge", null, label, false, { diff: true });
-  return Response.json({ ok: true, task });
+  return label;
 }

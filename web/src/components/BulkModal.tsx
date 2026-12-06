@@ -1,0 +1,100 @@
+"use client";
+import { useEffect, useState } from "react";
+import { ChanTile } from "./ChannelIcon";
+import { api } from "@/lib/client/stores";
+import { label as fmt } from "@/lib/client/format";
+import type { BrandRow, Facets } from "@/lib/types";
+
+export type BulkAction = "category" | "group" | "merge" | "logo" | "reset";
+export const BULK_ACTIONS: { id: BulkAction; label: string; min?: number }[] = [
+  { id: "category", label: "Set category" },
+  { id: "group", label: "Set group" },
+  { id: "merge", label: "Merge into one channel", min: 2 },
+  { id: "logo", label: "Remove custom logo" },
+  { id: "reset", label: "Undo all manual edits" },
+];
+const HELP: Record<BulkAction, string> = {
+  category: "Sets the category of each selected channel (all its countries). Leave empty to go back to the automatic category.",
+  group: "Sets the group (network, e.g. BBC, Sky) used for sorting and filtering. Leave empty to go back to the automatic group.",
+  merge: "Joins the selected channels into one row; each becomes a country lane of the channel you keep. Undo it per channel in Admin.",
+  logo: "Removes logos set by hand; each channel falls back to its source or iptv-org logo.",
+  reset: "Removes every manual fix (name, category, group, logo) stored for these channels. Merges are undone per channel in Admin.",
+};
+
+/** Explains a bulk action, lists the affected channels with their current value, and applies it in one request. */
+export function BulkModal({ action, rows, onClose, onDone }: { action: BulkAction; rows: BrandRow[]; onClose: () => void; onDone: (msg: string) => void }) {
+  const [value, setValue] = useState("");
+  const [target, setTarget] = useState(rows[0]?.id ?? "");
+  const [fc, setFc] = useState<Facets | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const meta = BULK_ACTIONS.find((a) => a.id === action)!;
+  useEffect(() => {
+    if (action === "category" || action === "group") fetch("/api/facets").then((r) => r.json()).then(setFc).catch(() => {});
+    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [action, onClose]);
+
+  const current = (b: BrandRow) =>
+    action === "category" ? (b.category ? fmt(b.category) : "—") : action === "group" ? (b.grp ?? "—") : action === "merge" ? `${b.lanes.length} countr${b.lanes.length === 1 ? "y" : "ies"}` : null;
+  const tooFew = (meta.min ?? 1) > rows.length;
+
+  const apply = async () => {
+    const v = value.trim() || null;
+    const ops =
+      action === "merge" ? [{ op: "merge-brands", target, brands: rows.map((r) => r.id) }]
+      : action === "reset" ? rows.map((r) => ({ op: "reset", kind: "brand", id: r.id }))
+      : rows.map((r) => ({ op: "brand", id: r.id, ...(action === "category" ? { category: v } : action === "group" ? { grp: v } : { logo: null }) }));
+    setBusy(true);
+    setErr(null);
+    try {
+      await api("/api/admin/edit", { method: "POST", body: JSON.stringify({ op: "bulk", ops }) });
+      onDone(`${meta.label}: ${rows.length} channel${rows.length === 1 ? "" : "s"} — applying, the list refreshes in a few seconds.`);
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  const list = action === "category" ? fc?.categories : action === "group" ? fc?.groups : undefined;
+  return (
+    <div className="sheet-bg modal-bg" onClick={onClose}>
+      <div className="sheet modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={meta.label}>
+        <div className="sheet-head">
+          <b>{meta.label}</b>
+          <button className="iconbtn" onClick={onClose} aria-label="Close">×</button>
+        </div>
+        <div className="sheet-body">
+          <p className="muted">{HELP[action]}</p>
+          <p>Applies to <b>{rows.length}</b> channel{rows.length === 1 ? "" : "s"}.</p>
+          {(action === "category" || action === "group") && (
+            <label className="frow">
+              <span>New {action}</span>
+              <input className="inline wide" style={{ background: "var(--bg)", borderColor: "var(--line)" }} autoFocus list="bulk-values" value={value}
+                onChange={(e) => setValue(e.target.value)} placeholder={action === "category" ? "e.g. news" : "e.g. BBC"} />
+              <datalist id="bulk-values">{list?.filter((f) => f.v !== "none").map((f) => <option key={f.v} value={f.v} />)}</datalist>
+            </label>
+          )}
+          {action === "merge" && <p className="muted small">Pick the channel whose name and logo to keep:</p>}
+          {tooFew && <p className="error">Select at least {meta.min} channels for this action.</p>}
+          <div className="bulk-list">
+            {rows.map((b) => (
+              <label key={b.id} className="bulk-item">
+                {action === "merge" && <input type="radio" name="keep" checked={target === b.id} onChange={() => setTarget(b.id)} />}
+                <ChanTile src={b.icon} name={b.name} size={36} />
+                <span className="grow ellipsis" dir="auto">{b.name}</span>
+                {current(b) != null && <span className="muted small">{current(b)}</span>}
+              </label>
+            ))}
+          </div>
+          {err && <p className="error">{err}</p>}
+        </div>
+        <div className="sheet-foot">
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary" disabled={busy || tooFew} onClick={apply}>{busy ? "Applying…" : "Apply"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Link from "next/link";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Lane, PX_PER_MIN, type Pick } from "./Lane";
-import { ChannelIcon } from "./ChannelIcon";
+import { ChannelIcon, ChanTile } from "./ChannelIcon";
+import { BULK_ACTIONS, BulkModal, type BulkAction } from "./BulkModal";
 import { TaskPill } from "./TaskPill";
 import { FilterSheet } from "./FilterSheet";
 import { useTasks } from "@/lib/client/useTasks";
@@ -96,6 +97,45 @@ export function Guide() {
   const nFilters = filterCount(filters);
   const evFilters = eventFilterCount(filters) > 0;
   const laneH = searching ? 96 : 76;
+  const TILE = 52;
+  // Bulk edit: selection survives search/filter/sort changes until Cancel.
+  const [selMode, setSelMode] = useState(false);
+  const [picked, setPicked] = useState<Map<string, BrandRow>>(new Map());
+  const [bulk, setBulk] = useState<BulkAction | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const pick = useCallback((b: BrandRow, on?: boolean) =>
+    setPicked((m) => {
+      const n = new Map(m);
+      if (on ?? !n.has(b.id)) n.set(b.id, b);
+      else n.delete(b.id);
+      return n;
+    }), []);
+  const exitSel = () => { setSelMode(false); setPicked(new Map()); setBulk(null); };
+  // Long-press on a channel tile enters select mode with that channel ticked.
+  const press = useRef<{ t: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
+  const swallowClick = useRef(false);
+  const pressHandlers = (b: BrandRow) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      swallowClick.current = false;
+      const { clientX: x, clientY: y } = e;
+      press.current = { x, y, t: setTimeout(() => {
+        press.current = null;
+        swallowClick.current = true; // eat the click that follows this press, if the browser sends one
+        setTimeout(() => (swallowClick.current = false), 800);
+        setSelMode(true);
+        pick(b, true);
+        navigator.vibrate?.(15);
+      }, 480) };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const p = press.current;
+      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) { clearTimeout(p.t); press.current = null; }
+    },
+    onPointerUp: () => { if (press.current) { clearTimeout(press.current.t); press.current = null; } },
+    onPointerCancel: () => { if (press.current) { clearTimeout(press.current.t); press.current = null; } },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  });
 
   useEffect(() => localStorage.setItem("epg-filters", JSON.stringify(filters)), [filters]);
   useEffect(() => localStorage.setItem("epg-sort", sort), [sort]);
@@ -109,6 +149,12 @@ export function Guide() {
         rows.flatMap((b) => b.lanes.map((r) => [r.id, r.ev && r.ev.start > t ? r.ev.start - t + 10 * 60_000 : null] as [string, number | null])),
       );
     }
+    setPicked((m) => {
+      if (!m.size || !rows.some((r) => m.has(r.id))) return m;
+      const n = new Map(m);
+      for (const r of rows) if (n.has(r.id)) n.set(r.id, r);
+      return n;
+    });
     setVersion((v) => v + 1);
   }, []);
 
@@ -144,11 +190,20 @@ export function Guide() {
     return () => clearTimeout(t);
   }, [q, mode, sort, fKey, onPage, dataEpoch]);
 
+  const selModeRef = useRef(selMode);
+  useLayoutEffect(() => {
+    selModeRef.current = selMode;
+    const el = scrollRef.current;
+    if (!el) return;
+    const lw = (el.clientWidth >= 900 ? 84 : 72) + (selMode ? 30 : 0);
+    setLeftW(lw);
+    setLaneW(el.clientWidth - lw);
+  }, [selMode]);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
-      const lw = el.clientWidth >= 900 ? 190 : 96;
+      const lw = (el.clientWidth >= 900 ? 84 : 72) + (selModeRef.current ? 30 : 0);
       setLeftW(lw);
       setLaneW(el.clientWidth - lw);
     });
@@ -200,6 +255,7 @@ export function Guide() {
   };
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && setSel(null);
+
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, []);
@@ -251,6 +307,10 @@ export function Guide() {
           </svg>
           {nFilters > 0 && <span className="badge">{nFilters}</span>}
         </button>
+        <button className={`iconbtn desk-only${selMode ? " on" : ""}`} onClick={() => (selMode ? exitSel() : setSelMode(true))}
+          title="Select Channels" aria-label="Select Channels" aria-pressed={selMode}>
+          <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm-9 14-5-5 1.4-1.4 3.6 3.6 7.6-7.6L19 8l-9 9Z" /></svg>
+        </button>
         <TaskPill />
         <Link href="/settings" className="iconbtn" aria-label="Sources & settings">
           <svg viewBox="0 0 24 24">
@@ -258,6 +318,20 @@ export function Guide() {
           </svg>
         </Link>
       </header>
+      {selMode && (
+        <div className="bulkbar">
+          <b>{picked.size} selected</b>
+          <select value="" disabled={!picked.size} onChange={(e) => e.target.value && setBulk(e.target.value as BulkAction)} aria-label="Bulk action">
+            <option value="">Action…</option>
+            {BULK_ACTIONS.map((a) => (
+              <option key={a.id} value={a.id} disabled={(a.min ?? 1) > picked.size}>{a.label}</option>
+            ))}
+          </select>
+          <span className="grow" />
+          {picked.size > 0 && <button className="linkbtn small" onClick={() => setPicked(new Map())}>Clear</button>}
+          <button className="btn small" onClick={exitSel}>Cancel</button>
+        </div>
+      )}
       <div className="subbar">
         {searching && (
           <div className="seg">
@@ -302,15 +376,23 @@ export function Guide() {
               const lanes = lanesOf(b);
               const more = b.lanes.length - 1;
               const open = sel?.brand.id === b.id;
+              const on = picked.has(b.id);
               return (
-                <div key={vi.key} className={`row${open ? " row-open" : ""}`} style={{ height: vi.size, transform: `translateY(${vi.start}px)` }}>
+                <div key={vi.key} className={`row${open ? " row-open" : ""}${selMode ? " row-sel" : ""}${on ? " row-picked" : ""}`}
+                  style={{ height: vi.size, transform: `translateY(${vi.start}px)` }}
+                  onPointerDownCapture={() => (swallowClick.current = false)}
+                  onClickCapture={(e) => {
+                    if (swallowClick.current) { swallowClick.current = false; e.preventDefault(); e.stopPropagation(); return; }
+                    if (!selMode) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    pick(b);
+                  }}>
                   <div className="row-main">
-                    <div className="chan" style={{ width: leftW }}>
-                      <Link prefetch={false} href={`/channel/${encodeURIComponent(lanes[0]?.id ?? "")}`} className="chan-link">
-                        <ChannelIcon src={b.icon} name={b.name} size={leftW > 100 ? 30 : 34} />
-                        <span className="chan-name" dir="auto">
-                          <Hl text={(b as BrandRow & { hl?: string }).hl} fallback={b.name} />
-                        </span>
+                    <div className="chan" style={{ width: leftW }} {...pressHandlers(b)}>
+                      {selMode && <input type="checkbox" className="pick" checked={on} readOnly tabIndex={-1} aria-label={`Select ${b.name}`} />}
+                      <Link prefetch={false} href={`/channel/${encodeURIComponent(lanes[0]?.id ?? "")}`} className="chan-link" draggable={false} title={b.name}>
+                        <ChanTile src={b.icon} name={b.name} size={TILE} />
                       </Link>
                       <span className="chan-meta">
                         {b.lanes.length === 1 && b.lanes[0].variants > 1 && <span className="alt-badge">⇄{b.lanes[0].variants}</span>}
@@ -378,6 +460,11 @@ export function Guide() {
         </svg>
         Now
       </button>
+      {bulk && (
+        <BulkModal action={bulk} rows={[...picked.values()]} onClose={() => setBulk(null)}
+          onDone={(m) => { setBulk(null); setToast(m); setTimeout(() => setToast(null), 5000); }} />
+      )}
+      {toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}
       {sheet && <FilterSheet value={filters} onChange={setFilters} onClose={() => setSheet(false)} />}
     </div>
   );
