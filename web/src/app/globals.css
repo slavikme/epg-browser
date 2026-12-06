@@ -376,3 +376,13 @@ pre { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto;
 .bulkbar select { min-width: 0; flex: 1 1 auto; max-width: 260px; }
 .bulkbar .grow { flex: 0 1 auto; }
 .bulkbar b { white-space: nowrap; }
+/* bulk modal: fit a portrait phone, scroll only the body */
+.modal-bg { padding: 12px 0; box-sizing: border-box; }
+.modal { max-height: calc(100dvh - 24px); overflow: hidden; padding: 0; }
+.modal .sheet-head { padding: 10px 14px; flex: none; }
+.modal .sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.modal .sheet-foot { flex: none; }
+.modal .bulk-list { max-height: none; overflow: visible; }
+.sheet-foot { gap: 10px; }
+.frow.col { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.frow.col select, .frow.col input { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }

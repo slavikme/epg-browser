@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { ChanTile } from "./ChannelIcon";
-import { api } from "@/lib/client/stores";
+import { adminToken, api } from "@/lib/client/stores";
 import { label as fmt } from "@/lib/client/format";
 import type { BrandRow, Facets } from "@/lib/types";
 
@@ -15,7 +15,7 @@ export const BULK_ACTIONS: { id: BulkAction; label: string; min?: number }[] = [
 ];
 const HELP: Record<BulkAction, string> = {
   category: "Sets the category of each selected channel (all its countries). Leave empty to go back to the automatic category.",
-  group: "Sets the group (network, e.g. BBC, Sky) used for sorting and filtering. Leave empty to go back to the automatic group.",
+  group: "Sets the group (network, e.g. BBC, Sky) used for sorting and filtering. Pick one of the selected names, or Custom to type any name; Automatic clears it.",
   merge: "Joins the selected channels into one row; each becomes a country lane of the channel you keep. Undo it per channel in Admin.",
   logo: "Removes logos set by hand; each channel falls back to its source or iptv-org logo.",
   reset: "Removes every manual fix (name, category, group, logo) stored for these channels. Merges are undone per channel in Admin.",
@@ -28,6 +28,11 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
   const [fc, setFc] = useState<Facets | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [needToken, setNeedToken] = useState(false);
+  const [token, setToken] = useState(() => adminToken.get());
+  // Group: pick one of the selected channels' names, or type a custom one.
+  const names = [...new Set(rows.map((r) => r.name.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const [custom, setCustom] = useState(false);
   const meta = BULK_ACTIONS.find((a) => a.id === action)!;
   useEffect(() => {
     if (action === "category" || action === "group") fetch("/api/facets").then((r) => r.json()).then(setFc).catch(() => {});
@@ -52,7 +57,9 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
       await api("/api/admin/edit", { method: "POST", body: JSON.stringify({ op: "bulk", ops }) });
       onDone(`${meta.label}: ${rows.length} channel${rows.length === 1 ? "" : "s"} — applying, the list refreshes in a few seconds.`);
     } catch (e) {
-      setErr((e as Error).message);
+      const m = (e as Error).message;
+      if (/admin token/i.test(m)) setNeedToken(true);
+      setErr(m);
       setBusy(false);
     }
   };
@@ -68,9 +75,24 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
         <div className="sheet-body">
           <p className="muted">{HELP[action]}</p>
           <p>Applies to <b>{rows.length}</b> channel{rows.length === 1 ? "" : "s"}.</p>
-          {(action === "category" || action === "group") && (
-            <label className="frow">
-              <span>New {action}</span>
+          {action === "group" && (
+            <label className="frow col">
+              <span>New group</span>
+              <select className="inline wide" value={custom ? "\u0000custom" : value}
+                onChange={(e) => { const v = e.target.value; if (v === "\u0000custom") { setCustom(true); setValue(""); } else { setCustom(false); setValue(v); } }}>
+                <option value="">— Automatic (clear) —</option>
+                {names.map((n) => <option key={n} value={n}>{n}</option>)}
+                <option value={"\u0000custom"}>Custom…</option>
+              </select>
+              {custom && (
+                <input className="inline wide" autoFocus list="bulk-values" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type a group name, e.g. BBC" />
+              )}
+              <datalist id="bulk-values">{fc?.groups?.filter((f) => f.v !== "none").map((f) => <option key={f.v} value={f.v} />)}</datalist>
+            </label>
+          )}
+          {action === "category" && (
+            <label className="frow col">
+              <span>New category</span>
               <input className="inline wide" style={{ background: "var(--bg)", borderColor: "var(--line)" }} autoFocus list="bulk-values" value={value}
                 onChange={(e) => setValue(e.target.value)} placeholder={action === "category" ? "e.g. news" : "e.g. BBC"} />
               <datalist id="bulk-values">{list?.filter((f) => f.v !== "none").map((f) => <option key={f.v} value={f.v} />)}</datalist>
@@ -89,10 +111,17 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
             ))}
           </div>
           {err && <p className="error">{err}</p>}
+          {needToken && (
+            <label className="frow col">
+              <span>Admin token (saved in this browser)</span>
+              <input className="inline wide" type="password" autoComplete="current-password" value={token}
+                onChange={(e) => { setToken(e.target.value); adminToken.set(e.target.value); }} placeholder="Paste the ADMIN_TOKEN" />
+            </label>
+          )}
         </div>
         <div className="sheet-foot">
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy || tooFew} onClick={apply}>{busy ? "Applying…" : "Apply"}</button>
+          <button className="btn primary" disabled={busy || tooFew || (needToken && !token) || (action === "group" && custom && !value.trim())} onClick={apply}>{busy ? "Applying…" : "Apply"}</button>
         </div>
       </div>
     </div>
