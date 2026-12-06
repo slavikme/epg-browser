@@ -460,7 +460,7 @@ export function Guide() {
               const open = sel?.brand.id === b.id;
               const on = picked.has(b.id);
               return (
-                <div key={vi.key} className={`row${open ? " row-open" : ""}${selMode ? " row-sel" : ""}${on ? " row-picked" : ""}`}
+                <div key={vi.key} className={`row${open ? " row-open" : ""}${selMode ? " row-sel" : ""}${on ? " row-picked" : ""}${b.vendor ? " row-vend" : ""}`}
                   style={{ height: vi.size, transform: `translateY(${vi.start}px)`, ...(vhead(vi.index) ? { paddingTop: VHEAD_H, boxSizing: "border-box" } : {}) }}
                   onPointerDownCapture={() => (swallowClick.current = false)}
                   onClickCapture={(e) => {
