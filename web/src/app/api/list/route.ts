@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { meili, INDEX } from "@/lib/server/meili";
 import { pool } from "@/lib/server/db";
 import { imgUrl } from "@/lib/server/storage";
-import { channelSql, meiliFilter, meiliSort, meiliSortLegacy, parseFilters, vendorOrder } from "@/lib/server/filters";
+import { channelSql, meiliFilter, meiliSort, parseFilters, vendorOrder } from "@/lib/server/filters";
 import { eventFilterCount, type BrandRow, type ChannelRow, type SortKey } from "@/lib/types";
 
 type Hit = {
@@ -71,19 +71,14 @@ const brandRow = (b: Record<string, unknown>, lanes: ChannelRow[]): BrandRow => 
 });
 
 async function viaSearch(q: string, mode: string, sort: SortKey, f: ReturnType<typeof parseFilters>, offset: number, limit: number) {
-  const nowS = Math.floor(Date.now() / 1000);
+  // "On now" is taken per minute, so consecutive pages share one cached order instead of a new one per second.
+  const nowS = Math.floor(Date.now() / 60_000) * 60;
   const filter = meiliFilter(f, mode, nowS);
   const idx = meili.index(INDEX);
-  // 1) one hit per brand → the page of brands, in rank/sort order
-  const first = (s: string[] | undefined) =>
-    idx.search<Hit>(q, { filter, distinct: "bid", offset, limit, sort: s, attributesToRetrieve: ["bid"] });
-  // The vendor sort keys exist only once the index has been rebuilt with them; until then sort the old way.
-  const page = await first(meiliSort(sort, q)).catch((e) => {
-    if (/sortable|vName|vCat|ven\b/i.test((e as Error).message)) return first(meiliSortLegacy(sort, q));
-    throw e;
-  });
-  const bids = page.hits.map((h) => h.bid);
-  if (!bids.length) return { items: [], total: page.estimatedTotalHits ?? 0 };
+  // 1) the full ordered brand list (cached briefly), vendor blocks gathered, then this page cut from it
+  const ordered = await orderedBrands(q, filter, meiliSort(sort, q));
+  const bids = ordered.slice(offset, offset + limit);
+  if (!bids.length) return { items: [], total: ordered.length };
   // 2) the matching country lanes of just those brands (search applies to lanes too)
   const lanesRes = await idx.search<Hit>(q, {
     filter: `${filter} AND bid IN [${bids.map((b) => JSON.stringify(b)).join(",")}]`,
@@ -116,20 +111,50 @@ async function viaSearch(q: string, mode: string, sort: SortKey, f: ReturnType<t
     .map((bid) => brands.get(bid) && brandRow(brands.get(bid)!, byBrand.get(bid) ?? []))
     .filter((b): b is BrandRow => !!b && b.lanes.length > 0)
     .map((b) => ({ ...b, hl: brandHl.get(b.id) }));
-  return { items: clusterVendors(items), total: page.estimatedTotalHits ?? items.length };
+  return { items, total: ordered.length };
 }
 
-/** Relevance order can't keep a vendor together across pages; at least keep it together within the page. */
-function clusterVendors(items: BrandRow[]) {
-  const out: BrandRow[] = [];
-  const done = new Set<string>();
-  for (const b of items) {
-    if (!b.vendor) { out.push(b); continue; }
-    if (done.has(b.vendor)) continue;
-    done.add(b.vendor);
-    out.push(...items.filter((x) => x.vendor === b.vendor));
+/**
+ * Every brand matching a search, in result order, with each hand-set vendor's brands gathered into one block
+ * at its first member's position. Pages are cut from this list, so a vendor block is never split across pages,
+ * whatever the order (relevance included). Ids only; cached for a short while per query.
+ */
+const ORDER_TTL = 300_000; // sliding: refreshed on every use, so an order stays stable while someone is scrolling it
+const orderCache = new Map<string, { at: number; ids: Promise<string[]> }>();
+async function orderedBrands(q: string, filter: string, sort: string[] | undefined) {
+  // Keyed by the latest edit too, so a vendor change shows up at once.
+  const { rows: ev } = await pool.query(`SELECT max(updated_at)::text v FROM brand_edits`);
+  const key = JSON.stringify([q, filter, sort, ev[0]?.v]);
+  const hit = orderCache.get(key);
+  if (hit && Date.now() - hit.at < ORDER_TTL) {
+    hit.at = Date.now();
+    return hit.ids;
   }
-  return out;
+  for (const [k, v] of orderCache) if (Date.now() - v.at >= ORDER_TTL || orderCache.size > 200) orderCache.delete(k);
+  const ids = (async () => {
+    const [res, ven] = await Promise.all([
+      meili.index(INDEX).search<Hit>(q, { filter, distinct: "bid", offset: 0, limit: 50_000, sort, attributesToRetrieve: ["bid"] }),
+      pool.query(`SELECT brand_id, grp FROM brand_edits WHERE grp IS NOT NULL`),
+    ]);
+    const vendorOf = new Map(ven.rows.map((r) => [r.brand_id as string, r.grp as string]));
+    const bids = [...new Set(res.hits.map((h) => h.bid))]; // a channel can hit twice under some sorts
+    const members = new Map<string, string[]>();
+    for (const b of bids) {
+      const v = vendorOf.get(b);
+      if (v) members.set(v, [...(members.get(v) ?? []), b]);
+    }
+    const out: string[] = [];
+    const placed = new Set<string>();
+    for (const b of bids) {
+      const v = vendorOf.get(b);
+      if (!v) out.push(b);
+      else if (!placed.has(v)) { placed.add(v); out.push(...members.get(v)!); }
+    }
+    return out;
+  })();
+  ids.catch(() => orderCache.delete(key));
+  orderCache.set(key, { at: Date.now(), ids });
+  return ids;
 }
 
 async function viaSql(q: string, sort: SortKey, f: ReturnType<typeof parseFilters>, offset: number, limit: number) {

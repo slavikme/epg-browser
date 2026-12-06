@@ -419,18 +419,6 @@ export function Guide() {
 
       {laneW > 0 && <Ruler leftW={leftW} laneW={laneW} />}
       <div className="listwrap">
-        {(() => {
-          const top = virt.scrollOffset ?? 0;
-          const vi = items.find((x) => x.end > top);
-          const b = vi ? ds?.row(vi.index) : undefined;
-          if (!vi) return null;
-          // Hidden while the row's own label is in view (at the very top of its run).
-          if (!b?.vendor || (vhead(vi.index) && vi.start >= top - 1)) return null;
-          // Slide up as the next run's label arrives, like a native sticky header.
-          const next = items.find((x) => x.index > vi.index && ds?.row(x.index)?.vendor !== b.vendor);
-          const push = next ? Math.min(0, next.start - top - VHEAD_H) : 0;
-          return <div className="vhead vhead-pin" style={{ height: VHEAD_H, transform: `translateY(${push}px)` }} dir="auto">{b.vendor}</div>;
-        })()}
         {(pull > 0 || reloading) && (
           <div className="ptr" style={{ height: reloading ? 44 : pull }}>
             {reloading ? <span className="spin" /> : <span className={`ptr-arrow${pull >= PULL_AT ? " ready" : ""}`}>↓</span>}
@@ -438,6 +426,27 @@ export function Guide() {
         )}
         <div ref={scrollRef} className="list">
           <div style={{ height: virt.getTotalSize(), position: "relative" }}>
+            {(() => {
+              // Each vendor block gets a rail spanning its rows; the label inside is CSS-sticky, so the
+              // browser pins it while the block scrolls and the next block pushes it out.
+              const m = virt.measurementsCache;
+              const rails: { first: number; last: number; v: string }[] = [];
+              for (const vi of items) {
+                const v = ds?.row(vi.index)?.vendor;
+                if (!v || rails.some((r) => vi.index >= r.first && vi.index <= r.last)) continue;
+                let first = vi.index, last = vi.index;
+                while (first > 0 && ds?.row(first - 1)?.vendor === v) first--;
+                while (last + 1 < count && ds?.row(last + 1)?.vendor === v) last++;
+                rails.push({ first, last, v });
+              }
+              return rails.map((r) =>
+                m[r.first] && m[r.last] ? (
+                  <div key={`rail-${r.first}`} className="vrail" style={{ top: m[r.first].start, height: m[r.last].end - m[r.first].start }}>
+                    <div className="vhead" style={{ height: VHEAD_H }} dir="auto">{r.v}</div>
+                  </div>
+                ) : null,
+              );
+            })()}
             {items.map((vi) => {
               const b = ds?.row(vi.index);
               if (!b)
@@ -452,7 +461,7 @@ export function Guide() {
               const on = picked.has(b.id);
               return (
                 <div key={vi.key} className={`row${open ? " row-open" : ""}${selMode ? " row-sel" : ""}${on ? " row-picked" : ""}`}
-                  style={{ height: vi.size, transform: `translateY(${vi.start}px)` }}
+                  style={{ height: vi.size, transform: `translateY(${vi.start}px)`, ...(vhead(vi.index) ? { paddingTop: VHEAD_H, boxSizing: "border-box" } : {}) }}
                   onPointerDownCapture={() => (swallowClick.current = false)}
                   onClickCapture={(e) => {
                     if (swallowClick.current) { swallowClick.current = false; e.preventDefault(); e.stopPropagation(); return; }
@@ -461,7 +470,6 @@ export function Guide() {
                     e.stopPropagation();
                     pick(b);
                   }}>
-                  {vhead(vi.index) && <div className="vhead" style={{ height: VHEAD_H }} dir="auto">{b.vendor}</div>}
                   <div className="row-main">
                     <div className="chan" style={{ width: leftW }} {...pressHandlers(b)}>
                       {selMode && <input type="checkbox" className="pick" checked={on} readOnly tabIndex={-1} aria-label={`Select ${b.name}`} />}

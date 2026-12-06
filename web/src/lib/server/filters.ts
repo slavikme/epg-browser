@@ -38,16 +38,7 @@ export function meiliFilter(f: Filters, mode: string, nowS: number) {
   return p.join(" AND ");
 }
 
-/** Search sort. Vendor rows share vName/vCat (their vendor's first name / category), so a vendor stays together. */
 export function meiliSort(sort: SortKey, q: string) {
-  const v = ["vName:asc", "ven:asc", "bname:asc"];
-  if (sort === "name") return v;
-  if (sort === "category") return ["vCat:asc", ...v];
-  if (sort === "group") return ["chGrp:asc", ...v];
-  return q ? undefined : v;
-}
-/** The same sorts without the vendor keys: used until the index has been rebuilt with them. */
-export function meiliSortLegacy(sort: SortKey, q: string) {
   if (sort === "name") return ["bname:asc"];
   if (sort === "category") return ["chCat:asc", "bname:asc"];
   if (sort === "group") return ["chGrp:asc", "bname:asc"];
