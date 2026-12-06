@@ -146,7 +146,7 @@ function BrandCard({ b, picked, onPick, busy, run, onMoveChannel, onMoveVariant 
           <Inline value={b.name} placeholder="Name" onSave={(name) => run({ op: "brand", id: b.id, name }, "Renamed")} />
           <div className="arow">
             <Inline value={b.category} placeholder="category" list="cats" onSave={(category) => run({ op: "brand", id: b.id, category }, "Category set")} />
-            <Inline value={b.grp} placeholder="group (e.g. BBC)" onSave={(grp) => run({ op: "brand", id: b.id, grp }, "Group set")} />
+            <Inline value={b.grp} placeholder="vendor (e.g. AMC)" onSave={(grp) => run({ op: "brand", id: b.id, grp }, "Vendor set")} />
           </div>
         </div>
         <button className="btn small" onClick={() => setOpen((o) => !o)}>

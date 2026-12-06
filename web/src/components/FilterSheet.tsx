@@ -28,7 +28,7 @@ export function FilterSheet({ value, onChange, onClose }: { value: Filters; onCh
           <Multi title="Country" facets={fc?.countries} sel={value.countries} onChange={(v) => set("countries", v)}
             fmt={(v) => `${flag(v)} ${countryName(v)}`} />
           <Multi title="Category" facets={fc?.categories} sel={value.categories} onChange={(v) => set("categories", v)} fmt={label} />
-          <Multi title="Group" facets={fc?.groups} sel={value.groups} onChange={(v) => set("groups", v)} fmt={(v) => (v === "none" ? "No group" : v)} />
+          <Multi title="Vendor" facets={fc?.groups} sel={value.groups} onChange={(v) => set("groups", v)} fmt={(v) => (v === "none" ? "No vendor" : v)} />
           <TriRow title="Has guide data" v={value.hasEpg} onChange={(v) => set("hasEpg", v)} />
           <TriRow title="Has logo" v={value.hasLogo} onChange={(v) => set("hasLogo", v)} />
 

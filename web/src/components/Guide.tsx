@@ -76,6 +76,18 @@ const load = <T,>(k: string, d: T): T => {
   }
 };
 
+/** Short labels telling a row's lanes apart: each lane's name minus the words every lane shares
+ *  ("10 Peach Perth", "10 Peach Sydney" → "Perth", "Sydney"). Empty when there's one lane or nothing differs. */
+function variantLabels(names: string[]): string[] {
+  if (names.length < 2) return names.map(() => "");
+  const words = names.map((n) => n.split(/\s+/).filter(Boolean));
+  const shared = new Set(words[0].map((w) => w.toLowerCase()).filter((w) => words.every((ws) => ws.some((x) => x.toLowerCase() === w))));
+  return words.map((ws) => {
+    const rest = ws.filter((w) => !shared.has(w.toLowerCase())).join(" ");
+    return rest.length > 18 ? rest.slice(0, 17) + "…" : rest;
+  });
+}
+
 export function Guide() {
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<"now" | "all">("now");
@@ -394,7 +406,7 @@ export function Guide() {
             <option value="default">{searching ? "Relevance" : "Default"}</option>
             <option value="name">Name</option>
             <option value="category">Category</option>
-            <option value="group">Group</option>
+            <option value="group">Vendor</option>
           </select>
         </label>
       </div>
@@ -452,7 +464,10 @@ export function Guide() {
                       {lanes.map((row) => (
                         <div key={row.id}>
                           <div className="lane-wrap" style={{ height: laneH }}>
-                            <span className="lane-cc" title={countryName(row.country)}>{flag(row.country) || row.country}</span>
+                            <span className="lane-cc" title={`${countryName(row.country)} · ${row.name}`}>
+                              {flag(row.country) || row.country}
+                              {(() => { const v = variantLabels(b.lanes.map((l) => l.name))[b.lanes.findIndex((l) => l.id === row.id)]; return v ? <span className="lane-var" dir="auto">{v}</span> : null; })()}
+                            </span>
                             {laneW > 0 && (
                               <Lane key={row.id} row={row} laneW={laneW} selS={open && sel.lane.id === row.id ? sel.p.s : undefined} onPick={pickOf(b)} />
                             )}

@@ -399,3 +399,4 @@ html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-siz
 .ptr-arrow.ready { transform: rotate(180deg); color: var(--accent); }
 .spin { width: 20px; height: 20px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.lane-var { margin-left: 4px; font-size: 11px; font-weight: 600; color: var(--text); }

@@ -8,15 +8,15 @@ import type { BrandRow, Facets } from "@/lib/types";
 export type BulkAction = "category" | "group" | "merge" | "logo" | "reset";
 export const BULK_ACTIONS: { id: BulkAction; label: string; min?: number }[] = [
   { id: "category", label: "Set category" },
-  { id: "group", label: "Set group" },
-  { id: "merge", label: "Merge into one channel", min: 2 },
+  { id: "merge", label: "Group as one channel", min: 2 },
+  { id: "group", label: "Set vendor" },
   { id: "logo", label: "Remove custom logo" },
   { id: "reset", label: "Undo all manual edits" },
 ];
 const HELP: Record<BulkAction, string> = {
   category: "Sets the category of each selected channel (all its countries). Leave empty to go back to the automatic category.",
-  group: "Sets the group (network, e.g. BBC, Sky) used for sorting and filtering. Pick one of the selected names, or Custom to type any name; Automatic clears it.",
-  merge: "Joins the selected channels into one row; each becomes a country lane of the channel you keep. Undo it per channel in Admin.",
+  group: "Sets the vendor (the network that owns these separate channels, e.g. AMC, 4 fun) used for the Vendor sort and filter. Pick one of the selected names, or Custom to type any name; Automatic clears it.",
+  merge: "Makes the selected channels one channel: one row, with each of them as a lane (per country, city or time zone). Pick the row's name; the logo comes from the channel marked as main. Undo it per channel in Admin.",
   logo: "Removes logos set by hand; each channel falls back to its source or iptv-org logo.",
   reset: "Removes every manual fix (name, category, group, logo) stored for these channels. Merges are undone per channel in Admin.",
 };
@@ -46,13 +46,15 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
   }, [action, onClose]);
 
   const current = (b: BrandRow) =>
-    action === "category" ? (b.category ? fmt(b.category) : "—") : action === "group" ? (b.grp ?? "—") : action === "merge" ? `${b.lanes.length} countr${b.lanes.length === 1 ? "y" : "ies"}` : null;
+    action === "category" ? (b.category ? fmt(b.category) : "—") : action === "group" ? (b.grp ?? "—") : action === "merge" ? `${b.lanes.length} lane${b.lanes.length === 1 ? "" : "s"}` : null;
   const tooFew = (meta.min ?? 1) > rows.length;
 
   const apply = async () => {
     const v = value.trim() || null;
+    const main = rows.find((r) => r.id === target);
     const ops =
-      action === "merge" ? [{ op: "merge-brands", target, brands: rows.map((r) => r.id) }]
+      action === "merge"
+        ? [{ op: "merge-brands", target, brands: rows.map((r) => r.id) }, ...(v && v !== main?.name ? [{ op: "brand", id: target, name: v }] : [])]
       : action === "reset" ? rows.map((r) => ({ op: "reset", kind: "brand", id: r.id }))
       : rows.map((r) => ({ op: "brand", id: r.id, ...(action === "category" ? { category: v } : action === "group" ? { grp: v } : { logo: null }) }));
     setBusy(true);
@@ -79,17 +81,17 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
         <div className="sheet-body">
           <p className="muted">{HELP[action]}</p>
           <p>Applies to <b>{rows.length}</b> channel{rows.length === 1 ? "" : "s"}.</p>
-          {action === "group" && (
+          {(action === "group" || action === "merge") && (
             <label className="frow col">
-              <span>New group</span>
+              <span>{action === "merge" ? "Channel name" : "New vendor"}</span>
               <select className="inline wide" value={custom ? "\u0000custom" : value}
                 onChange={(e) => { const v = e.target.value; if (v === "\u0000custom") { setCustom(true); setValue(""); } else { setCustom(false); setValue(v); } }}>
-                <option value="">— Automatic (clear) —</option>
+                <option value="">{action === "merge" ? "— Name of the main channel —" : "— Automatic (clear) —"}</option>
                 {names.map((n) => <option key={n} value={n}>{n}</option>)}
                 <option value={"\u0000custom"}>Custom…</option>
               </select>
               {custom && (
-                <input className="inline wide" list="bulk-values" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type a group name, e.g. BBC" />
+                <input className="inline wide" list="bulk-values" value={value} onChange={(e) => setValue(e.target.value)} placeholder={action === "merge" ? "Type the channel name, e.g. 10 Comedy Peach" : "Type a vendor, e.g. AMC"} />
               )}
               <datalist id="bulk-values">{fc?.groups?.filter((f) => f.v !== "none").map((f) => <option key={f.v} value={f.v} />)}</datalist>
             </label>
@@ -102,7 +104,7 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
               <datalist id="bulk-values">{list?.filter((f) => f.v !== "none").map((f) => <option key={f.v} value={f.v} />)}</datalist>
             </label>
           )}
-          {action === "merge" && <p className="muted small">Pick the channel whose name and logo to keep:</p>}
+          {action === "merge" && <p className="muted small">Main channel (its logo is kept):</p>}
           {tooFew && <p className="error">Select at least {meta.min} channels for this action.</p>}
           <div className="bulk-list">
             {rows.map((b) => (
