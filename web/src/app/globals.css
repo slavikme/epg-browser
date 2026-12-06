@@ -386,3 +386,6 @@ pre { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto;
 .sheet-foot { gap: 10px; }
 .frow.col { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 .frow.col select, .frow.col input { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+/* No pinch/double-tap zoom, and no iOS auto-zoom when a field is focused (it zooms on inputs under 16px). */
+html, body { touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+@media (pointer: coarse) { input, select, textarea { font-size: 16px !important; } }

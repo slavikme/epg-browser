@@ -33,9 +33,13 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
   // Group: pick one of the selected channels' names, or type a custom one.
   const names = [...new Set(rows.map((r) => r.name.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const [custom, setCustom] = useState(false);
+  // Name suggestions come from /api/facets (built over every channel): fetch them only when a text box needs them.
+  const wantFacets = action === "category" || (action === "group" && custom);
+  useEffect(() => {
+    if (wantFacets && !fc) fetch("/api/facets").then((r) => r.json()).then(setFc).catch(() => {});
+  }, [wantFacets, fc]);
   const meta = BULK_ACTIONS.find((a) => a.id === action)!;
   useEffect(() => {
-    if (action === "category" || action === "group") fetch("/api/facets").then((r) => r.json()).then(setFc).catch(() => {});
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -85,7 +89,7 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
                 <option value={"\u0000custom"}>Custom…</option>
               </select>
               {custom && (
-                <input className="inline wide" autoFocus list="bulk-values" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type a group name, e.g. BBC" />
+                <input className="inline wide" list="bulk-values" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type a group name, e.g. BBC" />
               )}
               <datalist id="bulk-values">{fc?.groups?.filter((f) => f.v !== "none").map((f) => <option key={f.v} value={f.v} />)}</datalist>
             </label>
@@ -93,7 +97,7 @@ export function BulkModal({ action, rows, onClose, onDone }: { action: BulkActio
           {action === "category" && (
             <label className="frow col">
               <span>New category</span>
-              <input className="inline wide" style={{ background: "var(--bg)", borderColor: "var(--line)" }} autoFocus list="bulk-values" value={value}
+              <input className="inline wide" style={{ background: "var(--bg)", borderColor: "var(--line)" }} list="bulk-values" value={value}
                 onChange={(e) => setValue(e.target.value)} placeholder={action === "category" ? "e.g. news" : "e.g. BBC"} />
               <datalist id="bulk-values">{list?.filter((f) => f.v !== "none").map((f) => <option key={f.v} value={f.v} />)}</datalist>
             </label>
