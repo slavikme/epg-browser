@@ -370,8 +370,11 @@ pre { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto;
 .error { color: #ff6b6b; }
 .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #222e; color: #fff;
   padding: 10px 16px; border-radius: 10px; z-index: 90; max-width: 90vw; box-shadow: 0 4px 20px #0008; }
-.row-sel .chan { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; }
-.row-sel .chan .lanes-toggle { flex-basis: 100%; }
+/* select mode: checkbox on the logo's left, same row; the country toggle (if any) spans a row below */
+.row-sel .chan { display: grid; grid-template-columns: auto auto; column-gap: 6px; row-gap: 3px;
+  align-items: center; justify-content: center; align-content: center; }
+.row-sel .chan .pick { margin: 0; }
+.row-sel .chan .lanes-toggle { grid-column: 1 / -1; justify-self: center; }
 .bulkbar { flex-wrap: nowrap; }
 .bulkbar select { min-width: 0; flex: 1 1 auto; max-width: 260px; }
 .bulkbar .grow { flex: 0 1 auto; }
