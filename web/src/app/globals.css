@@ -360,7 +360,7 @@ pre { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto;
 .iconbtn.on { color: var(--accent, #4f8cff); }
 .iconbtn svg { width: 20px; height: 20px; fill: currentColor; }
 .desk-only { display: none; }
-@media (min-width: 900px) { .desk-only { display: inline-flex; } }
+@media (min-width: 900px) { .desk-only { display: inline-flex; } .iconbtn.desk-only { display: grid; } }
 .modal-bg { align-items: center; justify-content: center; }
 .modal { max-width: 560px; width: calc(100% - 24px); max-height: 86vh; border-radius: 14px; display: flex; flex-direction: column; }
 .modal .sheet-body { overflow: auto; }
