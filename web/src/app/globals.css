@@ -234,7 +234,7 @@ pre { white-space: pre-wrap; font-size: 11px; max-height: 200px; overflow: auto;
 
 @media (min-width: 900px) {
   .ev-title { font-size: 14px; }
-  .chan { flex-direction: row; justify-content: flex-start; gap: 10px; padding: 0 22px 0 12px; text-align: left; }
+  /* logo-only tiles: stay stacked like on mobile, so the country toggle sits below the logo */
   .chan-name { font-size: 13px; }
   .chan-meta { top: 2px; left: auto; right: 6px; }
   .row-open .chan-meta { display: none; }
